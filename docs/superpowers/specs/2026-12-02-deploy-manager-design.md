@@ -1,6 +1,6 @@
 # Deploy manager: design
 
-Working name `baton`. Written 2026-12-02.
+Named `heimdall`. Written 2026-12-02.
 
 ## Why
 
@@ -10,7 +10,7 @@ broken release goes live before anyone sees it fail, and a container that is run
 stays that way until someone notices. Kubernetes would fix this, but it is built for many machines and
 there is one.
 
-`baton` is a single Rust binary that switches an app to a new release with no gap, refuses a release
+`heimdall` is a single Rust binary that switches an app to a new release with no gap, refuses a release
 that never becomes healthy, keeps old releases for a fast rollback, and restarts containers that stop
 answering.
 
@@ -18,11 +18,11 @@ answering.
 
 In:
 
-- `baton deploy`: start the new release beside the old one, migrate, wait for health, switch
+- `heimdall deploy`: start the new release beside the old one, migrate, wait for health, switch
   traffic, stop the old one.
-- `baton rollback`: the same switch, to a release that is still on disk, without migrating.
-- `baton status`: what is live for each app, and what is kept.
-- `baton watch`: a daemon that restarts unhealthy containers and alerts when restarting does not help.
+- `heimdall rollback`: the same switch, to a release that is still on disk, without migrating.
+- `heimdall status`: what is live for each app, and what is kept.
+- `heimdall watch`: a daemon that restarts unhealthy containers and alerts when restarting does not help.
 - One shared Caddy in front of every app.
 
 Out:
@@ -40,21 +40,21 @@ Cloudflare tunnel ──► caddy (shared, on imac-tunnel)
                         ├─ cursus-api         ──► cursus-api-<release>     (internal)
                         └─ atomicstreaks.co   ──► atomic-streaks-web-<release>
 
-baton deploy / rollback / status ──► Docker socket
+heimdall deploy / rollback / status ──► Docker socket
                                  └─► Caddy admin API (127.0.0.1:2019)
-baton watch (systemd user service) ──► same two
+heimdall watch (systemd user service) ──► same two
 ```
 
 - **Docker** through its socket, with the `bollard` crate.
-- **Caddy** through its admin API. Caddy runs with `--resume`, so the routes `baton` sets survive a
+- **Caddy** through its admin API. Caddy runs with `--resume`, so the routes `heimdall` sets survive a
   restart.
-- **No database.** Each container carries labels: `baton.app`, `baton.env`, `baton.service`,
-  `baton.release`. Caddy's config says which release is live. `status`, `rollback` and the watcher
+- **No database.** Each container carries labels: `heimdall.app`, `heimdall.env`, `heimdall.service`,
+  `heimdall.release`. Caddy's config says which release is live. `status`, `rollback` and the watcher
   read state from those two and nothing else.
 
 ## Per-app config
 
-`deploy/baton.toml`, in the app's repository, reviewed in the app's pull requests:
+`deploy/heimdall.toml`, in the app's repository, reviewed in the app's pull requests:
 
 ```toml
 app = "atomic-streaks"
@@ -88,7 +88,7 @@ service = "api"
 command = ["pnpm", "db:migrate:deploy"]
 ```
 
-- An app has one or more environments. The app name plus the environment name is the unit `baton`
+- An app has one or more environments. The app name plus the environment name is the unit `heimdall`
   deploys and locks, so production and staging never block each other.
 - `hosts` per environment makes a service public. A service with no hosts is internal, and other
   containers reach it through Caddy at `http://<app>-<env>-<service>`, which Caddy answers on port
@@ -101,11 +101,11 @@ command = ["pnpm", "db:migrate:deploy"]
 - `[migrate]` is optional. atomic-streaks has nothing to migrate, and Cursus migrates in CI, so both
   leave it out.
 
-## `baton deploy <config> --env <env> --release <sha>`
+## `heimdall deploy <config> --env <env> --release <sha>`
 
 1. Parse and validate the config, and check every image `<image>:<release>` exists. Nothing has
    started yet, so a mistake here costs nothing.
-2. Take the lock for app plus environment, a file lock in `~/.local/state/baton/`. A second deploy
+2. Take the lock for app plus environment, a file lock in `~/.local/state/heimdall/`. A second deploy
    of the same pair waits for it.
 3. If there is a `[migrate]`, run its command once in a throwaway container from the new image, with
    the service's env file. A non-zero exit stops the deploy with nothing changed.
@@ -126,11 +126,11 @@ code as well as the new one.
 `rollback <config> --env <env> [--to <release>]` starts the kept release and runs steps 4 to 6. It
 never runs a migration.
 
-## `baton watch`
+## `heimdall watch`
 
 A systemd user service.
 
-- Every 15 seconds, probe the health path of every live container `baton` manages.
+- Every 15 seconds, probe the health path of every live container `heimdall` manages.
 - Three failures in a row: restart that container.
 - Three restarts of one service in ten minutes: stop restarting it and send a Telegram message
   through the existing bot, with the app, environment, service and last log lines. One message per
@@ -159,8 +159,8 @@ A systemd user service.
 ## Rollout
 
 1. Put the shared Caddy on the iMac, with no routes. Nothing changes.
-2. atomic-streaks staging: add `deploy/baton.toml`, replace the workflow's compose steps with
-   `baton deploy`, and point the tunnel route for `staging.atomicstreaks.co` at Caddy. Check a deploy
+2. atomic-streaks staging: add `deploy/heimdall.toml`, replace the workflow's compose steps with
+   `heimdall deploy`, and point the tunnel route for `staging.atomicstreaks.co` at Caddy. Check a deploy
    and a rollback with requests running.
 3. atomic-streaks production, then its API, then the other apps one at a time. Cursus's web needs
    `API_ORIGIN=http://cursus-production-api`. Walkthrough's own Caddy becomes one service behind the
