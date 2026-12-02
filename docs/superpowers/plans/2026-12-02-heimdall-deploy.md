@@ -77,7 +77,7 @@ name = "heimdall"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Zero-downtime deploys and a watchful eye for Docker apps on a single machine"
+description = "A lightweight container orchestrator for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker apps"
 license = "MIT"
 repository = "https://github.com/onelastcommit/heimdall"
 
@@ -1889,7 +1889,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(version, about = "Zero-downtime deploys and a watchful eye for Docker apps on a single machine")]
+#[command(version, about = "A lightweight container orchestrator for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker apps")]
 struct Cli {
     #[arg(long, env = "HEIMDALL_STATE", global = true)]
     state_dir: Option<PathBuf>,
@@ -2238,7 +2238,7 @@ jobs:
 ````markdown
 # Heimdall
 
-Zero-downtime deploys and a watchful eye for Docker apps on a single machine.
+A lightweight container orchestrator for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker apps.
 
 Heimdall starts a new release beside the old one, waits until it answers its health check, points
 a shared Caddy at it, and only then stops the old one. A release that never becomes healthy is
