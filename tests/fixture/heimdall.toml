@@ -1,0 +1,14 @@
+app = "fixture"
+
+[env.ci]
+
+[env.ci.services.web]
+hosts = ["fixture.test"]
+
+[[service]]
+name = "web"
+image = "heimdall-fixture"
+port = 3000
+health = "/health"
+health_timeout_secs = 15
+read_only = true

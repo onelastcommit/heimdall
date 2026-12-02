@@ -1,0 +1,118 @@
+# Heimdall
+
+Lightweight container orchestration for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker apps.
+
+Heimdall starts a new release beside the one that is live, waits until it answers its health
+check, points a shared Caddy at it, and only then stops the old one. Visitors never see a gap. A
+release that never becomes healthy is removed and the old one carries on serving. The last three
+releases stay on disk, so a rollback takes seconds.
+
+It is one binary with no database: Docker labels and Caddy's own config are the state.
+
+## Commands
+
+```sh
+heimdall deploy deploy/heimdall.toml --env staging --release "$GITHUB_SHA"
+heimdall rollback deploy/heimdall.toml --env staging [--to <release>]
+heimdall status deploy/heimdall.toml --env staging
+```
+
+Build the images first; Heimdall never builds. A deploy:
+
+1. checks every `<image>:<release>` exists;
+2. waits for any other deploy of the same app and environment to finish;
+3. runs the migration, if there is one, in a throwaway container, and stops if it fails;
+4. starts each service, in `after` order, and waits for its health path to answer 2xx;
+5. points Caddy at the new containers in one change, letting requests in flight finish;
+6. stops the old release ten seconds later and removes anything older than the last three.
+
+If anything fails before step 5, what the deploy started is removed and the live release is
+untouched. A rollback runs steps 4 to 6 against a kept release, and never migrates.
+
+## Config
+
+Each app keeps `deploy/heimdall.toml` next to its code:
+
+```toml
+app = "shop"
+
+[env.production]
+env_file = "~/.config/shop/production.env"
+
+[env.production.services.web]
+hosts = ["shop.example"]
+volumes = ["shop_data:/data"]
+
+[env.staging]
+env_file = "~/.config/shop/staging.env"
+
+[env.staging.services.web]
+hosts = ["staging.shop.example"]
+
+[[service]]
+name = "web"
+image = "shop-web"
+port = 3000
+health = "/"
+after = ["api"]
+release_env = "SENTRY_RELEASE"
+read_only = true
+tmpfs = ["/tmp"]
+memory = "1g"
+pids = 256
+
+[[service]]
+name = "api"
+image = "shop-api"
+port = 3001
+health = "/health/live"
+internal_port = 9101
+
+[migrate]
+service = "api"
+command = ["node", "dist/migrate"]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `port` | The port the container listens on. |
+| `health` | A path that answers 2xx without doing anything expensive. |
+| `health_timeout_secs` | How long a new container gets to become healthy. Default 60. |
+| `hosts` | Public hostnames Caddy routes to this service. |
+| `internal_port` | Makes the service internal: other containers reach it at `http://heimdall-caddy:<port>`. Unique across every app. |
+| `after` | Services that must be healthy before this one starts. |
+| `release_env` | A variable that receives the release, for error tracking. |
+| `env_file`, `volumes`, `memory`, `pids`, `read_only`, `tmpfs` | Passed to `docker run`. |
+
+Every service needs `hosts` or an `internal_port`. Anything under `[env.<env>.services.<name>]`
+overrides `hosts`, `volumes`, `env_file` and `internal_port` for that environment.
+
+Every container runs with `--restart unless-stopped`, `--cap-drop ALL` and
+`no-new-privileges`, and is published only on a random loopback port for health checks.
+
+Old and new releases run side by side for a few seconds, so a migration must work with both: add
+a column in one deploy, and stop using then drop the old one in the next.
+
+## Install
+
+1. Run the shared Caddy:
+
+   ```sh
+   export HEIMDALL_STATE=~/.local/state/heimdall
+   mkdir -p "$HEIMDALL_STATE/caddy" "$HEIMDALL_STATE/caddy-state"
+   docker network create imac-tunnel
+   docker compose -f deploy/caddy/compose.yml up -d
+   ```
+
+   Caddy's admin API listens only on a Unix socket in `$HEIMDALL_STATE/caddy`, so no container
+   can change its routes.
+
+2. Download `heimdall-x86_64-linux` from the latest release to `~/.local/bin/heimdall`.
+
+3. Point your tunnel or reverse proxy at `heimdall-caddy:8080` on that network.
+
+`HEIMDALL_NETWORK` and `HEIMDALL_STATE` override the network and state directory.
+
+## Licence
+
+MIT
