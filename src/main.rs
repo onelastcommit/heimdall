@@ -2,6 +2,7 @@
 
 mod caddy;
 mod config;
+mod deploy;
 mod docker;
 mod http;
 mod lock;

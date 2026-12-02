@@ -169,10 +169,9 @@ pub fn parse(text: &str, env: &str, home: &Path) -> Result<Deployment> {
     }
     let services = order(services)?;
     for s in &services {
-        let depended_on = services.iter().any(|o| o.after.contains(&s.name));
-        if s.hosts.is_empty() && s.internal_port.is_none() && !depended_on {
+        if s.hosts.is_empty() && s.internal_port.is_none() {
             bail!(
-                "service \"{}\" has no hosts, no internal_port and nothing after it, so nothing can reach it",
+                "service \"{}\" needs hosts or an internal_port, or nothing can reach it",
                 s.name
             );
         }
@@ -329,9 +328,7 @@ command = ["node", "dist/migrate"]
 
     #[test]
     fn rejects_a_service_nothing_can_reach() {
-        let text = APP
-            .replace("internal_port = 9101\n", "")
-            .replace("after = [\"api\"]\n", "");
+        let text = APP.replace("internal_port = 9101\n", "");
         let err = format!("{:#}", parse(&text, "production", home()).unwrap_err());
         assert!(err.contains("\"api\""), "{err}");
     }
