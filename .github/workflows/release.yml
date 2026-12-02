@@ -1,0 +1,22 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --release
+      - run: |
+          cp target/release/heimdall heimdall-x86_64-linux
+          sha256sum heimdall-x86_64-linux > heimdall-x86_64-linux.sha256
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" heimdall-x86_64-linux heimdall-x86_64-linux.sha256 --generate-notes
