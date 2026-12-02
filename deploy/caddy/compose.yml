@@ -1,0 +1,27 @@
+name: heimdall
+
+services:
+  caddy:
+    image: caddy:2.10.2
+    container_name: heimdall-caddy
+    user: "${HEIMDALL_UID:-1000}:${HEIMDALL_GID:-1000}"
+    command: ["caddy", "run", "--resume", "--config", "/etc/heimdall/caddy.json"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      XDG_CONFIG_HOME: /state/config
+      XDG_DATA_HOME: /state/data
+    volumes:
+      - ./caddy.json:/etc/heimdall/caddy.json:ro
+      - ${HEIMDALL_STATE:?}/caddy:/run/heimdall
+      - ${HEIMDALL_STATE:?}/caddy-state:/state
+    ports:
+      - "127.0.0.1:${HEIMDALL_HTTP_PORT:-8099}:8080"
+    networks: [tunnel]
+
+networks:
+  tunnel:
+    name: ${HEIMDALL_NETWORK:-imac-tunnel}
+    external: true

@@ -1,0 +1,17 @@
+{
+  "admin": {
+    "listen": "unix//run/heimdall/admin.sock",
+    "origins": ["localhost"]
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "public": {
+          "listen": [":8080"],
+          "automatic_https": { "disable": true },
+          "routes": []
+        }
+      }
+    }
+  }
+}
