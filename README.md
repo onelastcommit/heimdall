@@ -1,7 +1,6 @@
 # Heimdall
 
-A tiny ECS for a single machine: zero-downtime deploys, instant rollbacks and self-healing for
-Docker containers.
+Lightweight container orchestration for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker apps.
 
 Heimdall starts a new release beside the one that is live, waits until it answers its health
 check, points a shared Caddy at it, and only then stops the old one. Visitors never see a gap. A

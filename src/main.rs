@@ -16,7 +16,7 @@ use std::time::Duration;
 #[derive(Parser)]
 #[command(
     version,
-    about = "A tiny ECS for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker containers"
+    about = "Lightweight container orchestration for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker apps"
 )]
 struct Cli {
     #[arg(long, env = "HEIMDALL_STATE", global = true)]

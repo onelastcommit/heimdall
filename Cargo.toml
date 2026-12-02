@@ -3,7 +3,7 @@ name = "heimdall"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "A tiny ECS for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker containers"
+description = "Lightweight container orchestration for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker apps"
 license = "MIT"
 repository = "https://github.com/onelastcommit/heimdall"
 
