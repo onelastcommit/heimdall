@@ -28,7 +28,8 @@ In:
 Out:
 
 - Building images. The app's workflow builds them, as today.
-- More than one live copy of a service. It only helps once there is a second machine.
+- More than one live copy of a service, and scaling the number of copies up and down. A later
+  feature; it helps most once there is a second machine.
 - A web dashboard. `status` covers it.
 - Secrets. Env files stay on the iMac where they are.
 
