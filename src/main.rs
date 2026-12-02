@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 mod caddy;
 mod config;
 mod deploy;
@@ -9,4 +7,105 @@ mod lock;
 mod probe;
 mod routes;
 
-fn main() {}
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "A tiny ECS for a single machine: zero-downtime deploys, instant rollbacks and self-healing for Docker containers"
+)]
+struct Cli {
+    #[arg(long, env = "HEIMDALL_STATE", global = true)]
+    state_dir: Option<PathBuf>,
+    #[arg(
+        long,
+        env = "HEIMDALL_NETWORK",
+        default_value = "imac-tunnel",
+        global = true
+    )]
+    network: String,
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    #[command(about = "Start a release beside the live one and switch to it once it is healthy")]
+    Deploy {
+        config: PathBuf,
+        #[arg(long)]
+        env: String,
+        #[arg(long)]
+        release: String,
+    },
+    #[command(about = "Switch back to a kept release, without migrating")]
+    Rollback {
+        config: PathBuf,
+        #[arg(long)]
+        env: String,
+        #[arg(long)]
+        to: Option<String>,
+    },
+    #[command(about = "Show the live release of each service and the releases kept")]
+    Status {
+        config: PathBuf,
+        #[arg(long)]
+        env: String,
+    },
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("heimdall: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let home = PathBuf::from(std::env::var("HOME").context("HOME is not set")?);
+    let state_dir = cli
+        .state_dir
+        .unwrap_or_else(|| home.join(".local/state/heimdall"));
+    let docker = docker::CliDocker;
+    let caddy = caddy::SocketCaddy {
+        socket: state_dir.join("caddy/admin.sock"),
+    };
+    let probe = probe::TcpProbe;
+    let sleep = |d: Duration| std::thread::sleep(d);
+    let tools = deploy::Tools {
+        docker: &docker,
+        caddy: &caddy,
+        probe: &probe,
+        sleep: &sleep,
+        state_dir,
+        network: cli.network,
+        drain: Duration::from_secs(10),
+        keep: 3,
+    };
+    match cli.command {
+        Cmd::Deploy {
+            config,
+            env,
+            release,
+        } => deploy::deploy(&tools, &config::load(&config, &env, &home)?, &release),
+        Cmd::Rollback { config, env, to } => {
+            let r = deploy::rollback(&tools, &config::load(&config, &env, &home)?, to.as_deref())?;
+            println!("rolled back to {r}");
+            Ok(())
+        }
+        Cmd::Status { config, env } => {
+            print!(
+                "{}",
+                deploy::status(&tools, &config::load(&config, &env, &home)?)?
+            );
+            Ok(())
+        }
+    }
+}
