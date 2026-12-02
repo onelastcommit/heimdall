@@ -35,19 +35,20 @@ Out:
 ## Pieces
 
 ```text
-Cloudflare tunnel ──► caddy (shared, on imac-tunnel)
-                        ├─ getcursus.app      ──► cursus-web-<release>
-                        ├─ cursus-api         ──► cursus-api-<release>     (internal)
-                        └─ atomicstreaks.co   ──► atomic-streaks-web-<release>
+Cloudflare tunnel ──► heimdall-caddy:8080 (shared, on imac-tunnel)
+                        ├─ getcursus.app      ──► cursus-production-web-<release>
+                        └─ atomicstreaks.co   ──► atomic-streaks-production-web-<release>
+other containers ───► heimdall-caddy:9101 ──► cursus-production-api-<release>   (internal)
 
-heimdall deploy / rollback / status ──► Docker socket
-                                 └─► Caddy admin API (127.0.0.1:2019)
+heimdall deploy / rollback / status ──► docker CLI
+                                 └─► Caddy admin API (Unix socket)
 heimdall watch (systemd user service) ──► same two
 ```
 
-- **Docker** through its socket, with the `bollard` crate.
-- **Caddy** through its admin API. Caddy runs with `--resume`, so the routes `heimdall` sets survive a
-  restart.
+- **Docker** through the `docker` CLI, so it always speaks the engine's own version.
+- **Caddy** through its admin API on a Unix socket in a host directory, never a TCP port, so no
+  container on `imac-tunnel` can rewrite routes. Caddy runs as the iMac user with `--resume`, so the
+  routes `heimdall` sets survive a restart. Its compose file lives in this repository.
 - **No database.** Each container carries labels: `heimdall.app`, `heimdall.env`, `heimdall.service`,
   `heimdall.release`. Caddy's config says which release is live. `status`, `rollback` and the watcher
   read state from those two and nothing else.
@@ -61,11 +62,17 @@ app = "atomic-streaks"
 
 [env.production]
 env_file = "~/.config/atomic-streaks/production.env"
-hosts = { web = ["atomicstreaks.co"] }
+
+[env.production.services.web]
+hosts = ["atomicstreaks.co"]
+volumes = ["atomic-streaks_waitlist-data:/data"]
 
 [env.staging]
 env_file = "~/.config/atomic-streaks/staging.env"
-hosts = { web = ["staging.atomicstreaks.co"] }
+
+[env.staging.services.web]
+hosts = ["staging.atomicstreaks.co"]
+volumes = ["atomic-streaks-staging_waitlist-data:/data"]
 
 [[service]]
 name = "web"
@@ -77,7 +84,6 @@ memory = "1g"
 pids = 256
 read_only = true
 tmpfs = ["/tmp", "/app/apps/web/.next/cache:uid=1000,gid=1000"]
-volumes = ["waitlist-data:/data"]
 ```
 
 An app that migrates on deploy adds:
@@ -90,10 +96,12 @@ command = ["pnpm", "db:migrate:deploy"]
 
 - An app has one or more environments. The app name plus the environment name is the unit `heimdall`
   deploys and locks, so production and staging never block each other.
-- `hosts` per environment makes a service public. A service with no hosts is internal, and other
-  containers reach it through Caddy at `http://<app>-<env>-<service>`, which Caddy answers on port
-  80 under that network alias. Internal services get the same switch as public ones.
-- `env_file` may be set per service as well, for apps whose services read different files.
+- `[env.<env>.services.<service>]` overrides `hosts`, `volumes`, `env_file` and `internal_port` for
+  one environment.
+- `hosts` makes a service public. A service with `internal_port` instead is internal: other
+  containers reach it at `http://heimdall-caddy:<internal_port>`, a Caddy listener of its own, so it
+  gets the same switch as a public service. Docker cannot add a network alias to a running
+  container, which rules out reaching it by name. Ports must be unique across every app.
 - Every container gets `cap_drop: ALL` and `no-new-privileges`, the hardening every compose file
   already sets. `memory`, `pids`, `read_only`, `tmpfs` and `volumes` are optional.
 - `after = ["api"]` orders services that depend on each other.
@@ -110,11 +118,13 @@ command = ["pnpm", "db:migrate:deploy"]
 3. If there is a `[migrate]`, run its command once in a throwaway container from the new image, with
    the service's env file. A non-zero exit stops the deploy with nothing changed.
 4. For each service, in `after` order, start `<app>-<env>-<service>-<release:8>` on `imac-tunnel`
-   with an ephemeral loopback port, and poll `health` through that port until it answers 2xx. Each
+   with an ephemeral loopback port and `--restart unless-stopped`, so Docker itself restarts a crash
+   and brings it back after a reboot, and poll `health` through that port until it answers 2xx. Each
    service gets 60 seconds, configurable per service. If one never answers, remove every container
    this deploy started and exit non-zero. The old release keeps serving throughout.
 5. Point each service's Caddy route at its new container, in one config change for the whole app, so
-   the app's services switch together. Caddy lets requests already in flight on the old upstream
+   the app's services switch together. A host-wide lock guards this read-modify-write, so two apps
+   deploying at once cannot overwrite each other's routes. Caddy lets requests already in flight on the old upstream
    finish.
 6. Wait ten seconds, then stop the old release's containers. Keep the last three releases' stopped
    containers and images, and remove anything older.
@@ -135,8 +145,8 @@ A systemd user service.
 - Three restarts of one service in ten minutes: stop restarting it and send a Telegram message
   through the existing bot, with the app, environment, service and last log lines. One message per
   incident, and another when it recovers.
-- On start, and so after a reboot, compare Caddy's routes with the live containers. Start a live
-  release's container if it is stopped, and alert on a route that points at nothing.
+- On start, and so after a reboot, compare Caddy's routes with the live containers, and alert on a
+  route that points at a container that is missing or stopped.
 - It never deploys and never changes which release is live.
 
 ## Errors
