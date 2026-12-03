@@ -82,6 +82,7 @@ port = 3000
 health = "/"
 after = ["api"]
 release_env = "SENTRY_RELEASE"
+env = { TRUST_PROXY = "true" }
 read_only = true
 tmpfs = ["/tmp"]
 memory = "1g"
@@ -108,6 +109,7 @@ command = ["node", "dist/migrate"]
 | `internal_port` | Makes the service internal: other containers reach it at `http://heimdall-caddy:<port>`. Unique across every app. |
 | `after` | Services that must be healthy before this one starts. |
 | `release_env` | A variable that receives the release, for error tracking. |
+| `env` | Fixed variables, such as `{ TRUST_PROXY = "true" }`. Secrets belong in `env_file`. |
 | `env_file`, `volumes`, `memory`, `pids`, `read_only`, `tmpfs` | Passed to `docker run`. |
 
 Every service needs `hosts` or an `internal_port`. Anything under `[env.<env>.services.<name>]`
