@@ -6,6 +6,7 @@ mod http;
 mod lock;
 mod probe;
 mod routes;
+mod watch;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -56,6 +57,13 @@ enum Cmd {
         #[arg(long)]
         env: String,
     },
+    #[command(
+        about = "Restart live containers that stop answering their health check, and alert when that does not help"
+    )]
+    Watch {
+        #[arg(long, default_value_t = 15)]
+        interval: u64,
+    },
 }
 
 fn main() -> ExitCode {
@@ -99,6 +107,30 @@ fn run(cli: Cli) -> Result<()> {
             let r = deploy::rollback(&tools, &config::load(&config, &env, &home)?, to.as_deref())?;
             println!("rolled back to {r}");
             Ok(())
+        }
+        Cmd::Watch { interval } => {
+            let telegram = (
+                std::env::var("HEIMDALL_TELEGRAM_TOKEN"),
+                std::env::var("HEIMDALL_TELEGRAM_CHAT_ID"),
+            );
+            let alert: Box<dyn watch::Alert> = match telegram {
+                (Ok(token), Ok(chat_id)) if !token.is_empty() && !chat_id.is_empty() => {
+                    Box::new(watch::Telegram { token, chat_id })
+                }
+                _ => {
+                    eprintln!(
+                        "HEIMDALL_TELEGRAM_TOKEN or HEIMDALL_TELEGRAM_CHAT_ID is not set, so alerts only go to this log"
+                    );
+                    Box::new(watch::LogOnly)
+                }
+            };
+            watch::run(
+                &docker,
+                &caddy,
+                &probe,
+                alert.as_ref(),
+                Duration::from_secs(interval.max(1)),
+            )
         }
         Cmd::Status { config, env } => {
             print!(

@@ -298,10 +298,13 @@ mod tests {
             *clock += 1;
             let info = ContainerInfo {
                 name: spec.name.clone(),
+                key: label("heimdall.key"),
                 service: label("heimdall.service"),
                 release: label("heimdall.release"),
                 running: true,
                 created: format!("2026-12-02 10:{:02}:00", *clock),
+                port: label("heimdall.port").parse().ok(),
+                health: Some(label("heimdall.health")),
             };
             self.containers
                 .borrow_mut()
@@ -355,6 +358,16 @@ mod tests {
                 .values()
                 .map(|(c, _)| c.clone())
                 .collect())
+        }
+        fn list_managed(&self) -> Result<Vec<ContainerInfo>> {
+            self.list("")
+        }
+        fn restart(&self, container: &str) -> Result<()> {
+            self.log.borrow_mut().push(format!("restart {container}"));
+            Ok(())
+        }
+        fn logs(&self, _: &str, _: u32) -> Result<String> {
+            Ok(String::new())
         }
     }
 
