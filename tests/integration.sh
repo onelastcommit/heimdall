@@ -74,9 +74,19 @@ expect v2
 "$bin" rollback "$config" --env ci
 expect v1
 
+"$bin" deploy "$config" --env ci --release v1
+expect v1
+
 kill "$load"
 load=
 "$bin" status "$config" --env ci
+
+unknown=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: nobody.test' "$url")
+if [ "$unknown" != 404 ]; then
+  echo "an unknown host got $unknown, not 404"
+  exit 1
+fi
+echo "unknown hosts get 404"
 
 if [ -s "$failures" ]; then
   echo "requests failed during the switch:"

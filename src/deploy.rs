@@ -34,7 +34,7 @@ pub fn deploy(t: &Tools, d: &Deployment, release: &str) -> Result<()> {
     }
     let _app = lock::hold(&t.state_dir, &d.key())?;
     if live_release(t, d)?.as_deref() == Some(release) {
-        bail!("{release} is already live for {}", d.key());
+        return reapply(t, d, release);
     }
     if let Some(m) = &d.migrate {
         let s = d.service(&m.service)?;
@@ -105,14 +105,12 @@ fn releases(t: &Tools, d: &Deployment) -> Result<Vec<String>> {
 
 fn live_release(t: &Tools, d: &Deployment) -> Result<Option<String>> {
     let servers = t.caddy.servers()?;
-    let Some(name) = routes::live(&servers, d, &d.services[0].name) else {
-        return Ok(None);
-    };
-    Ok(t.docker
-        .list(&d.key())?
-        .into_iter()
-        .find(|c| c.name == name)
-        .map(|c| c.release))
+    let containers = t.docker.list(&d.key())?;
+    Ok(d.services
+        .iter()
+        .filter_map(|s| routes::live(&servers, d, &s.name))
+        .find_map(|name| containers.iter().find(|c| c.name == name))
+        .map(|c| c.release.clone()))
 }
 
 fn undo(t: &Tools, started: &[String], mode: Mode) {
@@ -137,6 +135,26 @@ fn wait_healthy(t: &Tools, container: &str, port: u16, path: &str, attempts: u64
         (t.sleep)(Duration::from_secs(1));
     }
     bail!("{container} did not become healthy on {path} within {attempts} s")
+}
+
+fn reapply(t: &Tools, d: &Deployment, release: &str) -> Result<()> {
+    let running = t.docker.list(&d.key())?;
+    let mut upstreams = Vec::new();
+    for s in &d.services {
+        let name = d.container_name(&s.name, release);
+        if !running.iter().any(|c| c.name == name && c.running) {
+            bail!(
+                "{release} is live but does not run {name}; deploy a new release to add a service"
+            );
+        }
+        upstreams.push((s.name.clone(), format!("{name}:{}", s.port)));
+    }
+    switch(t, d, &upstreams)?;
+    println!(
+        "{release} is already live for {}; routes reapplied",
+        d.key()
+    );
+    Ok(())
 }
 
 fn switch(
@@ -554,17 +572,36 @@ internal_port = 9101
     }
 
     #[test]
-    fn redeploying_the_live_release_is_refused() {
+    fn redeploying_the_live_release_reapplies_routes_without_restarting() {
         let docker = FakeDocker::with_releases(&["r1111111"]);
         let caddy = FakeCaddy::new();
         with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
-        let err = with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap_err();
-        assert!(format!("{err:#}").contains("already"), "{err:#}");
-        assert_eq!(
-            live_web(&caddy).as_deref(),
-            Some("shop-staging-web-r1111111")
-        );
+        docker.log.borrow_mut().clear();
+        let mut d = app();
+        d.services
+            .iter_mut()
+            .find(|s| s.name == "web")
+            .unwrap()
+            .hosts
+            .push("t.example".into());
+        with(&docker, &caddy, None, |t| deploy(t, &d, "r1111111")).unwrap();
+        let hosts = caddy.servers.borrow()["public"]["routes"][0]["match"][0]["host"].clone();
+        assert_eq!(hosts, json!(["s.example", "t.example"]));
+        assert!(docker.log.borrow().is_empty(), "{:?}", docker.log.borrow());
         assert_eq!(docker.running().len(), 2);
+    }
+
+    #[test]
+    fn reapplying_refuses_a_service_the_live_release_does_not_run() {
+        let docker = FakeDocker::with_releases(&["r1111111"]);
+        let caddy = FakeCaddy::new();
+        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
+        docker
+            .containers
+            .borrow_mut()
+            .remove("shop-staging-api-r1111111");
+        let err = with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap_err();
+        assert!(format!("{err:#}").contains("new release"), "{err:#}");
     }
 
     #[test]
