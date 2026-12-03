@@ -22,10 +22,13 @@ pub struct RunSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContainerInfo {
     pub name: String,
+    pub key: String,
     pub service: String,
     pub release: String,
     pub running: bool,
     pub created: String,
+    pub port: Option<u16>,
+    pub health: Option<String>,
 }
 
 pub trait Docker {
@@ -38,6 +41,9 @@ pub trait Docker {
     fn remove(&self, container: &str) -> Result<()>;
     fn remove_image(&self, image: &str) -> Result<()>;
     fn list(&self, key: &str) -> Result<Vec<ContainerInfo>>;
+    fn list_managed(&self) -> Result<Vec<ContainerInfo>>;
+    fn restart(&self, container: &str) -> Result<()>;
+    fn logs(&self, container: &str, lines: u32) -> Result<String>;
 }
 
 pub fn run_spec(d: &Deployment, s: &Service, release: &str, network: &str) -> RunSpec {
@@ -47,6 +53,8 @@ pub fn run_spec(d: &Deployment, s: &Service, release: &str, network: &str) -> Ru
         ("heimdall.key", d.key()),
         ("heimdall.service", s.name.clone()),
         ("heimdall.release", release.to_string()),
+        ("heimdall.port", s.port.to_string()),
+        ("heimdall.health", s.health.clone()),
     ];
     RunSpec {
         name: d.container_name(&s.name, release),
@@ -149,10 +157,13 @@ pub fn parse_list(output: &str) -> Result<Vec<ContainerInfo>> {
         };
         out.push(ContainerInfo {
             name: field("Names"),
+            key: label("heimdall.key"),
             service: label("heimdall.service"),
             release: label("heimdall.release"),
             running: field("State") == "running",
             created: field("CreatedAt"),
+            port: label("heimdall.port").parse().ok(),
+            health: Some(label("heimdall.health")).filter(|h| h.starts_with('/')),
         });
     }
     Ok(out)
@@ -190,6 +201,18 @@ fn checked(args: Vec<String>) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn ps(filter: &str) -> Result<Vec<ContainerInfo>> {
+    parse_list(&checked(strings(&[
+        "ps",
+        "--all",
+        "--no-trunc",
+        "--filter",
+        filter,
+        "--format",
+        "{{json .}}",
+    ]))?)
 }
 
 impl Docker for CliDocker {
@@ -236,16 +259,24 @@ impl Docker for CliDocker {
     }
 
     fn list(&self, key: &str) -> Result<Vec<ContainerInfo>> {
-        let filter = format!("label=heimdall.key={key}");
-        parse_list(&checked(strings(&[
-            "ps",
-            "--all",
-            "--no-trunc",
-            "--filter",
-            &filter,
-            "--format",
-            "{{json .}}",
-        ]))?)
+        ps(&format!("label=heimdall.key={key}"))
+    }
+
+    fn list_managed(&self) -> Result<Vec<ContainerInfo>> {
+        ps("label=heimdall.key")
+    }
+
+    fn restart(&self, container: &str) -> Result<()> {
+        checked(strings(&["restart", container])).map(|_| ())
+    }
+
+    fn logs(&self, container: &str, lines: u32) -> Result<String> {
+        let out = docker(&strings(&["logs", "--tail", &lines.to_string(), container]))?;
+        Ok(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
     }
 }
 
@@ -294,6 +325,8 @@ tmpfs = ["/tmp"]
             "--label heimdall.key=shop-staging",
             "--label heimdall.service=web",
             "--label heimdall.release=0123456789",
+            "--label heimdall.port=3000",
+            "--label heimdall.health=/",
             "--memory 1g",
             "--pids-limit 256",
             "--read-only",
@@ -323,7 +356,7 @@ tmpfs = ["/tmp"]
 
     #[test]
     fn parses_docker_ps_json_lines() {
-        let out = r#"{"Names":"shop-staging-web-01234567","State":"running","CreatedAt":"2026-12-02 10:00:00 +0000 UTC","Labels":"heimdall.app=shop,heimdall.service=web,heimdall.release=0123456789"}
+        let out = r#"{"Names":"shop-staging-web-01234567","State":"running","CreatedAt":"2026-12-02 10:00:00 +0000 UTC","Labels":"heimdall.app=shop,heimdall.key=shop-staging,heimdall.service=web,heimdall.release=0123456789,heimdall.port=3000,heimdall.health=/api/ok"}
 {"Names":"shop-staging-web-aaaaaaaa","State":"exited","CreatedAt":"2026-12-01 10:00:00 +0000 UTC","Labels":"heimdall.service=web,heimdall.release=aaaaaaaa11"}
 "#;
         let list = parse_list(out).unwrap();
@@ -333,6 +366,11 @@ tmpfs = ["/tmp"]
         assert!(list[0].running);
         assert!(!list[1].running);
         assert_eq!(list[1].created, "2026-12-01 10:00:00 +0000 UTC");
+        assert_eq!(list[0].key, "shop-staging");
+        assert_eq!(list[0].port, Some(3000));
+        assert_eq!(list[0].health.as_deref(), Some("/api/ok"));
+        assert_eq!(list[1].port, None);
+        assert_eq!(list[1].health, None);
     }
 
     #[test]

@@ -1,0 +1,14 @@
+[Unit]
+Description=Heimdall watcher: restart unhealthy containers and alert
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Environment=HEIMDALL_STATE=%h/.local/state/heimdall
+EnvironmentFile=-%h/.config/heimdall/watch.env
+ExecStart=%h/.local/bin/heimdall watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

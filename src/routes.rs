@@ -80,6 +80,30 @@ fn container_of(r: &Value) -> Option<String> {
     )
 }
 
+pub fn live_all(servers: &Value) -> Vec<(String, String)> {
+    let Some(map) = servers.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, server) in map {
+        let Some(routes) = server["routes"].as_array() else {
+            continue;
+        };
+        for r in routes {
+            let Some(id) = r["@id"].as_str() else {
+                continue;
+            };
+            if id == UNKNOWN_HOST || (name != "public" && id != name) {
+                continue;
+            }
+            if let Some(container) = container_of(r) {
+                out.push((id.to_string(), container));
+            }
+        }
+    }
+    out
+}
+
 pub fn live(servers: &Value, d: &Deployment, service: &str) -> Option<String> {
     let id = d.route_id(service);
     let public = servers
@@ -210,6 +234,33 @@ internal_port = 9101
         );
         assert_eq!(routes[2]["handle"][0]["status_code"], 404);
         assert!(routes[2].get("match").is_none());
+    }
+
+    #[test]
+    fn lists_every_live_route_for_the_watcher() {
+        let d = app();
+        let mut s = empty();
+        s["public"]["routes"] = json!([{ "@id": "other-production-web", "handle": [{ "upstreams": [{ "dial": "other-web-x:80" }] }] }]);
+        point(&mut s, &d, &ups("aaaaaaaa")).unwrap();
+        let mut all = live_all(&s);
+        all.sort();
+        assert_eq!(
+            all,
+            [
+                (
+                    "other-production-web".to_string(),
+                    "other-web-x".to_string()
+                ),
+                (
+                    "shop-production-api".to_string(),
+                    "shop-production-api-aaaaaaaa".to_string()
+                ),
+                (
+                    "shop-production-web".to_string(),
+                    "shop-production-web-aaaaaaaa".to_string()
+                ),
+            ]
+        );
     }
 
     #[test]

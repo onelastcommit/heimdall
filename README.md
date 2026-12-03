@@ -15,6 +15,7 @@ It is one binary with no database: Docker labels and Caddy's own config are the 
 heimdall deploy deploy/heimdall.toml --env staging --release "$GITHUB_SHA"
 heimdall rollback deploy/heimdall.toml --env staging [--to <release>]
 heimdall status deploy/heimdall.toml --env staging
+heimdall watch
 ```
 
 Build the images first; Heimdall never builds. A deploy:
@@ -32,6 +33,27 @@ untouched. A rollback runs steps 4 to 6 against a kept release, and never migrat
 Deploying the release that is already live restarts nothing: it reapplies the routes, so a change
 to `hosts` takes effect at once. Any other change to a service needs a new release. A hostname no
 app claims gets a 404.
+
+## Watching
+
+`heimdall watch` checks the health path of every live container every 15 seconds. After three
+failures in a row it restarts the container. If three restarts in ten minutes do not help, it
+stops restarting and sends one Telegram message with the last log lines, then another when the
+container recovers. A route that points at a missing container also gets one message.
+
+Set `HEIMDALL_TELEGRAM_TOKEN` and `HEIMDALL_TELEGRAM_CHAT_ID` to send messages; without them,
+alerts only go to the log. `deploy/systemd/heimdall-watch.service` runs it as a user service,
+reading both from `~/.config/heimdall/watch.env`:
+
+```sh
+cp deploy/systemd/heimdall-watch.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now heimdall-watch
+loginctl enable-linger "$USER"
+```
+
+Containers deployed before 0.2.0 carry no health labels, so the watcher only checks that they
+are running until their next deploy.
 
 ## Config
 

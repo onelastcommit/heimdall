@@ -16,6 +16,7 @@ load=
 
 cleanup() {
   [ -n "$load" ] && kill "$load" 2>/dev/null || true
+  [ -n "${watcher:-}" ] && kill "$watcher" 2>/dev/null || true
   docker ps -aq --filter label=heimdall.app=fixture | xargs -r docker rm -f >/dev/null
   "${compose[@]}" logs --no-color --tail 50 >"$HEIMDALL_STATE/caddy.log" 2>&1 || true
   "${compose[@]}" down >/dev/null 2>&1 || true
@@ -80,6 +81,20 @@ expect v1
 kill "$load"
 load=
 "$bin" status "$config" --env ci
+
+watchlog="$HEIMDALL_STATE/watch.log"
+"$bin" watch --interval 1 >"$watchlog" 2>&1 &
+watcher=$!
+docker stop fixture-ci-web-v1 >/dev/null
+for _ in $(seq 20); do
+  serving >/dev/null && break
+  sleep 1
+done
+kill "$watcher"
+cat "$watchlog"
+grep -q "restarting fixture-ci-web-v1" "$watchlog" || { echo "the watcher never restarted the stopped container"; exit 1; }
+expect v1
+echo "the watcher brought a stopped container back"
 
 unknown=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: nobody.test' "$url")
 if [ "$unknown" != 404 ]; then
