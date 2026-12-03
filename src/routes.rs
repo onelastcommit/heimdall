@@ -14,6 +14,21 @@ fn route(id: &str, hosts: Option<&[String]>, dial: &str) -> Value {
     r
 }
 
+const UNKNOWN_HOST: &str = "heimdall-unknown-host";
+
+fn keep_404_last(servers: &mut Value) {
+    if let Some(routes) = servers
+        .pointer_mut("/public/routes")
+        .and_then(Value::as_array_mut)
+    {
+        routes.retain(|r| r["@id"] != UNKNOWN_HOST);
+        routes.push(json!({
+            "@id": UNKNOWN_HOST,
+            "handle": [{ "handler": "static_response", "status_code": 404 }]
+        }));
+    }
+}
+
 pub fn point(servers: &mut Value, d: &Deployment, upstreams: &[(String, String)]) -> Result<()> {
     for (service, dial) in upstreams {
         let s = d.service(service)?;
@@ -51,6 +66,7 @@ pub fn point(servers: &mut Value, d: &Deployment, upstreams: &[(String, String)]
             });
         }
     }
+    keep_404_last(servers);
     Ok(())
 }
 
@@ -151,7 +167,7 @@ internal_port = 9101
         point(&mut s, &d, &ups("aaaaaaaa")).unwrap();
         point(&mut s, &d, &ups("bbbbbbbb")).unwrap();
         let routes = s["public"]["routes"].as_array().unwrap();
-        assert_eq!(routes.len(), 2);
+        assert_eq!(routes.len(), 3);
         assert_eq!(routes[0]["@id"], "other-production-web");
         assert_eq!(
             live(&s, &d, "web").as_deref(),
@@ -173,6 +189,27 @@ internal_port = 9101
         let d = app();
         let mut s = json!({});
         assert!(point(&mut s, &d, &ups("aaaaaaaa")).is_err());
+    }
+
+    #[test]
+    fn unknown_hosts_get_a_404_route_that_stays_last() {
+        let d = app();
+        let mut s = empty();
+        s["public"]["routes"] = json!([{ "@id": "other-production-web", "handle": [] }]);
+        point(&mut s, &d, &ups("aaaaaaaa")).unwrap();
+        point(&mut s, &d, &ups("bbbbbbbb")).unwrap();
+        let routes = s["public"]["routes"].as_array().unwrap();
+        let ids: Vec<_> = routes.iter().map(|r| r["@id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            [
+                "other-production-web",
+                "shop-production-web",
+                "heimdall-unknown-host"
+            ]
+        );
+        assert_eq!(routes[2]["handle"][0]["status_code"], 404);
+        assert!(routes[2].get("match").is_none());
     }
 
     #[test]

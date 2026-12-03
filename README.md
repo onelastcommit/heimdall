@@ -29,6 +29,10 @@ Build the images first; Heimdall never builds. A deploy:
 If anything fails before step 5, what the deploy started is removed and the live release is
 untouched. A rollback runs steps 4 to 6 against a kept release, and never migrates.
 
+Deploying the release that is already live restarts nothing: it reapplies the routes, so a change
+to `hosts` takes effect at once. Any other change to a service needs a new release. A hostname no
+app claims gets a 404.
+
 ## Config
 
 Each app keeps `deploy/heimdall.toml` next to its code:
