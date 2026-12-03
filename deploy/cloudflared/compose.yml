@@ -1,0 +1,21 @@
+name: heimdall-tunnel
+
+services:
+  tunnel:
+    image: cloudflare/cloudflared:2026.11.1
+    container_name: heimdall-tunnel
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    env_file: ${HEIMDALL_TUNNEL_ENV:?}
+    environment:
+      TUNNEL_TRANSPORT_PROTOCOL: http2
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    networks: [tunnel]
+
+networks:
+  tunnel:
+    name: ${HEIMDALL_NETWORK:-imac-tunnel}
+    external: true

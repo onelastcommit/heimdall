@@ -137,7 +137,11 @@ a column in one deploy, and stop using then drop the old one in the next.
 
 2. Download `heimdall-x86_64-linux` from the latest release to `~/.local/bin/heimdall`.
 
-3. Point your tunnel or reverse proxy at `heimdall-caddy:8080` on that network.
+3. Point your tunnel or reverse proxy at `heimdall-caddy:8080` on that network. For a Cloudflare
+   tunnel, `deploy/cloudflared/compose.yml` runs the connector beside Caddy: put
+   `TUNNEL_TOKEN=...` in a file readable only by you and start it with
+   `HEIMDALL_TUNNEL_ENV=<that file> docker compose -f deploy/cloudflared/compose.yml up -d`.
+   It uses HTTP/2 rather than QUIC, which survives a flaky home connection better.
 
 `HEIMDALL_NETWORK` and `HEIMDALL_STATE` override the network and state directory.
 
