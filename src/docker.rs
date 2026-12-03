@@ -65,9 +65,14 @@ pub fn run_spec(d: &Deployment, s: &Service, release: &str, network: &str) -> Ru
             .collect(),
         env_file: s.env_file.clone(),
         env: s
-            .release_env
+            .env
             .iter()
-            .map(|k| (k.clone(), release.to_string()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .chain(
+                s.release_env
+                    .iter()
+                    .map(|k| (k.clone(), release.to_string())),
+            )
             .collect(),
         network: network.to_string(),
         port: s.port,
@@ -299,6 +304,7 @@ image = "shop-web"
 port = 3000
 health = "/"
 release_env = "SENTRY_RELEASE"
+env = { TRUST_PROXY = "true" }
 memory = "1g"
 pids = 256
 read_only = true
@@ -322,6 +328,7 @@ tmpfs = ["/tmp"]
             "-p 127.0.0.1::3000",
             "--env-file /etc/shop.env",
             "-e SENTRY_RELEASE=0123456789",
+            "-e TRUST_PROXY=true",
             "--label heimdall.key=shop-staging",
             "--label heimdall.service=web",
             "--label heimdall.release=0123456789",

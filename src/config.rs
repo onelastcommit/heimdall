@@ -40,6 +40,8 @@ struct ServiceConfig {
     health_timeout_secs: u64,
     env_file: Option<String>,
     release_env: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
     memory: Option<String>,
     pids: Option<u32>,
     #[serde(default)]
@@ -75,6 +77,7 @@ pub struct Service {
     pub health_timeout_secs: u64,
     pub env_file: Option<PathBuf>,
     pub release_env: Option<String>,
+    pub env: BTreeMap<String, String>,
     pub memory: Option<String>,
     pub pids: Option<u32>,
     pub read_only: bool,
@@ -160,6 +163,7 @@ pub fn parse(text: &str, env: &str, home: &Path) -> Result<Deployment> {
             health: s.health,
             health_timeout_secs: s.health_timeout_secs,
             release_env: s.release_env,
+            env: s.env,
             memory: s.memory,
             pids: s.pids,
             read_only: s.read_only,
@@ -254,6 +258,7 @@ after = ["api"]
 release_env = "SENTRY_RELEASE"
 read_only = true
 tmpfs = ["/tmp"]
+env = { TRUST_PROXY = "true", LOG_LEVEL = "info" }
 
 [[service]]
 name = "api"
@@ -289,6 +294,8 @@ command = ["node", "dist/migrate"]
         );
         assert_eq!(web.health_timeout_secs, 60);
         assert!(web.read_only);
+        assert_eq!(web.env.get("TRUST_PROXY").map(String::as_str), Some("true"));
+        assert_eq!(web.env.len(), 2);
         let api = d.service("api").unwrap();
         assert_eq!(api.internal_port, Some(9101));
         assert_eq!(api.health_timeout_secs, 90);
