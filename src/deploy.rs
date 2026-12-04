@@ -1,6 +1,6 @@
 use crate::caddy::Caddy;
 use crate::config::Deployment;
-use crate::docker::{Docker, run_spec};
+use crate::docker::{ContainerInfo, Docker, Release, run_spec};
 use crate::lock;
 use crate::probe::Probe;
 use crate::routes;
@@ -25,12 +25,18 @@ enum Mode {
     Restart,
 }
 
-pub fn deploy(t: &Tools, d: &Deployment, release: &str) -> Result<()> {
+pub fn deploy(t: &Tools, d: &Deployment, release: &str, version: Option<&str>) -> Result<()> {
+    if let Some(v) = version {
+        check_version(v)?;
+    }
+    let mut r = Release::named(release);
+    r.version = version.map(String::from);
     for s in &d.services {
         let image = format!("{}:{release}", s.image);
-        if !t.docker.image_exists(&image)? {
-            bail!("image {image} does not exist; build it before deploying");
-        }
+        match t.docker.image_id(&image)? {
+            Some(id) => r.images.insert(s.name.clone(), id),
+            None => bail!("image {image} does not exist; build it before deploying"),
+        };
     }
     let _app = lock::hold(&t.state_dir, &d.key())?;
     if live_release(t, d)?.as_deref() == Some(release) {
@@ -38,25 +44,48 @@ pub fn deploy(t: &Tools, d: &Deployment, release: &str) -> Result<()> {
     }
     if let Some(m) = &d.migrate {
         let s = d.service(&m.service)?;
-        println!("migrating with {}:{release}", s.image);
-        let code = t
-            .docker
-            .run_once(&run_spec(d, s, release, &t.network), &m.command)?;
+        let spec = run_spec(d, s, &r, &t.network);
+        println!("migrating with {}:{release} ({})", s.image, spec.image);
+        let code = t.docker.run_once(&spec, &m.command)?;
         if code != 0 {
             bail!("the migration exited with {code}; nothing was changed");
         }
     }
-    go_live(t, d, release, Mode::Create)
+    go_live(t, d, &r, Mode::Create)
+}
+
+/// Versions become a Docker label, which `docker ps` prints comma-separated.
+fn check_version(v: &str) -> Result<()> {
+    let ok = !v.is_empty()
+        && v.len() <= 128
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-+@/".contains(c));
+    if !ok {
+        bail!("version {v:?} may only use letters, digits and . _ - + @ /");
+    }
+    Ok(())
+}
+
+/// Does `wanted` name this container's release, by release prefix, exact
+/// version or image digest prefix (with or without `sha256:`)?
+fn names(c: &ContainerInfo, wanted: &str) -> bool {
+    let hex = |s: &str| s.strip_prefix("sha256:").unwrap_or(s).to_string();
+    c.release.starts_with(wanted)
+        || (!c.version.is_empty() && c.version == wanted)
+        || (!c.image.is_empty()
+            && hex(wanted).len() >= 7
+            && hex(&c.image).starts_with(&hex(wanted)))
 }
 
 pub fn rollback(t: &Tools, d: &Deployment, to: Option<&str>) -> Result<String> {
     let _app = lock::hold(&t.state_dir, &d.key())?;
     let live = live_release(t, d)?;
     let kept = releases(t, d)?;
+    let containers = t.docker.list(&d.key())?;
     let target = match to {
         Some(r) => kept
             .iter()
-            .find(|k| k.starts_with(r))
+            .find(|k| containers.iter().any(|c| &c.release == *k && names(c, r)))
             .cloned()
             .with_context(|| format!("release {r} is not kept; kept are {kept:?}"))?,
         None => kept
@@ -68,7 +97,7 @@ pub fn rollback(t: &Tools, d: &Deployment, to: Option<&str>) -> Result<String> {
     if Some(&target) == live.as_ref() {
         bail!("{target} is already live for {}", d.key());
     }
-    go_live(t, d, &target, Mode::Restart)?;
+    go_live(t, d, &Release::named(&target), Mode::Restart)?;
     Ok(target)
 }
 
@@ -81,12 +110,17 @@ pub fn status(t: &Tools, d: &Deployment) -> Result<String> {
         let release = containers
             .iter()
             .find(|c| Some(&c.name) == live.as_ref())
-            .map(|c| c.release.as_str())
-            .unwrap_or("none");
+            .map(ContainerInfo::describe)
+            .unwrap_or_else(|| "none".into());
         out.push_str(&format!("  {}  live {release}\n", s.name));
     }
     for r in releases(t, d)? {
-        out.push_str(&format!("  kept {r}\n"));
+        let version = containers
+            .iter()
+            .find(|c| c.release == r && !c.version.is_empty())
+            .map(|c| format!(" {}", c.version))
+            .unwrap_or_default();
+        out.push_str(&format!("  kept {r}{version}\n"));
     }
     Ok(out)
 }
@@ -174,11 +208,12 @@ fn switch(
     Ok(previous)
 }
 
-fn go_live(t: &Tools, d: &Deployment, release: &str, mode: Mode) -> Result<()> {
+fn go_live(t: &Tools, d: &Deployment, r: &Release, mode: Mode) -> Result<()> {
+    let release = r.name.as_str();
     let mut started = Vec::new();
     let mut upstreams = Vec::new();
     for s in &d.services {
-        let spec = run_spec(d, s, release, &t.network);
+        let spec = run_spec(d, s, r, &t.network);
         println!("starting {}", spec.name);
         let up = match mode {
             Mode::Create => t.docker.run(&spec),
@@ -203,7 +238,10 @@ fn go_live(t: &Tools, d: &Deployment, release: &str, mode: Mode) -> Result<()> {
             return Err(e.context("could not switch Caddy; the previous release is still serving"));
         }
     };
-    println!("{} is live on {release}", d.key());
+    match &r.version {
+        Some(v) => println!("{} is live on {release} ({v})", d.key()),
+        None => println!("{} is live on {release}", d.key()),
+    }
 
     (t.sleep)(t.drain);
     for old in previous.into_iter().flatten() {
@@ -246,6 +284,11 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    fn fake_id(tag: &str) -> String {
+        let hex: String = tag.bytes().map(|b| format!("{b:02x}")).collect();
+        format!("sha256:{hex}")
+    }
+
     #[derive(Default)]
     struct FakeDocker {
         images: RefCell<BTreeSet<String>>,
@@ -281,8 +324,8 @@ mod tests {
     }
 
     impl Docker for FakeDocker {
-        fn image_exists(&self, image: &str) -> Result<bool> {
-            Ok(self.images.borrow().contains(image))
+        fn image_id(&self, image: &str) -> Result<Option<String>> {
+            Ok(self.images.borrow().contains(image).then(|| fake_id(image)))
         }
         fn run(&self, spec: &RunSpec) -> Result<()> {
             self.log.borrow_mut().push(format!("run {}", spec.name));
@@ -290,9 +333,8 @@ mod tests {
                 spec.labels
                     .iter()
                     .find(|(lk, _)| lk == k)
-                    .unwrap()
-                    .1
-                    .clone()
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
             };
             let mut clock = self.clock.borrow_mut();
             *clock += 1;
@@ -305,7 +347,12 @@ mod tests {
                 created: format!("2026-12-02 10:{:02}:00", *clock),
                 port: label("heimdall.port").parse().ok(),
                 health: Some(label("heimdall.health")),
+                image: label("heimdall.image"),
+                version: label("heimdall.version"),
             };
+            self.log
+                .borrow_mut()
+                .push(format!("image {} {}", spec.name, spec.image));
             self.containers
                 .borrow_mut()
                 .insert(spec.name.clone(), (info, 40000 + *clock));
@@ -479,9 +526,17 @@ internal_port = 9101
     fn first_deploy_starts_in_order_and_routes() {
         let docker = FakeDocker::with_releases(&["r1111111"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
         assert_eq!(
-            docker.log.borrow()[..2],
+            docker
+                .log
+                .borrow()
+                .iter()
+                .filter(|l| l.starts_with("run "))
+                .collect::<Vec<_>>(),
             [
                 "run shop-staging-api-r1111111",
                 "run shop-staging-web-r1111111"
@@ -497,8 +552,14 @@ internal_port = 9101
     fn second_deploy_switches_then_stops_the_old_release() {
         let docker = FakeDocker::with_releases(&["r1111111", "r2222222"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r2222222")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r2222222", None)
+        })
+        .unwrap();
         assert_eq!(
             live_web(&caddy).as_deref(),
             Some("shop-staging-web-r2222222")
@@ -524,7 +585,10 @@ internal_port = 9101
             .borrow_mut()
             .insert("shop-web:r1111111".into());
         let caddy = FakeCaddy::new();
-        let err = with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap_err();
+        let err = with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap_err();
         assert!(format!("{err:#}").contains("shop-api:r1111111"), "{err:#}");
         assert!(docker.log.borrow().is_empty());
     }
@@ -539,8 +603,11 @@ internal_port = 9101
             service: "api".into(),
             command: vec!["m".into()],
         });
-        assert!(with(&docker, &caddy, None, |t| deploy(t, &d, "r1111111")).is_err());
-        assert_eq!(*docker.log.borrow(), ["migrate shop-api:r1111111"]);
+        assert!(with(&docker, &caddy, None, |t| deploy(t, &d, "r1111111", None)).is_err());
+        assert_eq!(
+            *docker.log.borrow(),
+            [format!("migrate {}", fake_id("shop-api:r1111111"))]
+        );
         assert_eq!(live_web(&caddy), None);
     }
 
@@ -553,17 +620,23 @@ internal_port = 9101
             service: "api".into(),
             command: vec!["m".into()],
         });
-        with(&docker, &caddy, None, |t| deploy(t, &d, "r1111111")).unwrap();
-        assert_eq!(docker.log.borrow()[0], "migrate shop-api:r1111111");
+        with(&docker, &caddy, None, |t| deploy(t, &d, "r1111111", None)).unwrap();
+        assert_eq!(
+            docker.log.borrow()[0],
+            format!("migrate {}", fake_id("shop-api:r1111111"))
+        );
     }
 
     #[test]
     fn an_unhealthy_release_is_removed_and_the_old_one_keeps_serving() {
         let docker = FakeDocker::with_releases(&["r1111111", "r2222222"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
         let err = with(&docker, &caddy, Some("r2222222"), |t| {
-            deploy(t, &app(), "r2222222")
+            deploy(t, &app(), "r2222222", None)
         })
         .unwrap_err();
         assert!(format!("{err:#}").contains("healthy"), "{err:#}");
@@ -580,7 +653,15 @@ internal_port = 9101
         let docker = FakeDocker::with_releases(&["r1111111"]);
         let mut caddy = FakeCaddy::new();
         caddy.fail = true;
-        assert!(with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).is_err());
+        assert!(
+            with(&docker, &caddy, None, |t| deploy(
+                t,
+                &app(),
+                "r1111111",
+                None
+            ))
+            .is_err()
+        );
         assert!(docker.names().is_empty());
     }
 
@@ -588,7 +669,10 @@ internal_port = 9101
     fn redeploying_the_live_release_reapplies_routes_without_restarting() {
         let docker = FakeDocker::with_releases(&["r1111111"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
         docker.log.borrow_mut().clear();
         let mut d = app();
         d.services
@@ -597,7 +681,7 @@ internal_port = 9101
             .unwrap()
             .hosts
             .push("t.example".into());
-        with(&docker, &caddy, None, |t| deploy(t, &d, "r1111111")).unwrap();
+        with(&docker, &caddy, None, |t| deploy(t, &d, "r1111111", None)).unwrap();
         let hosts = caddy.servers.borrow()["public"]["routes"][0]["match"][0]["host"].clone();
         assert_eq!(hosts, json!(["s.example", "t.example"]));
         assert!(docker.log.borrow().is_empty(), "{:?}", docker.log.borrow());
@@ -608,12 +692,18 @@ internal_port = 9101
     fn reapplying_refuses_a_service_the_live_release_does_not_run() {
         let docker = FakeDocker::with_releases(&["r1111111"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
         docker
             .containers
             .borrow_mut()
             .remove("shop-staging-api-r1111111");
-        let err = with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap_err();
+        let err = with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap_err();
         assert!(format!("{err:#}").contains("new release"), "{err:#}");
     }
 
@@ -623,7 +713,7 @@ internal_port = 9101
         let docker = FakeDocker::with_releases(&rels);
         let caddy = FakeCaddy::new();
         for r in rels {
-            with(&docker, &caddy, None, |t| deploy(t, &app(), r)).unwrap();
+            with(&docker, &caddy, None, |t| deploy(t, &app(), r, None)).unwrap();
         }
         assert!(!docker.names().iter().any(|n| n.ends_with("r1111111")));
         assert!(!docker.images.borrow().contains("shop-web:r1111111"));
@@ -635,8 +725,14 @@ internal_port = 9101
     fn rollback_starts_the_previous_release_without_migrating() {
         let docker = FakeDocker::with_releases(&["r1111111", "r2222222"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r2222222")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r2222222", None)
+        })
+        .unwrap();
         docker.log.borrow_mut().clear();
         let to = with(&docker, &caddy, None, |t| rollback(t, &app(), None)).unwrap();
         assert_eq!(to, "r1111111");
@@ -660,7 +756,7 @@ internal_port = 9101
         let docker = FakeDocker::with_releases(&rels);
         let caddy = FakeCaddy::new();
         for r in rels {
-            with(&docker, &caddy, None, |t| deploy(t, &app(), r)).unwrap();
+            with(&docker, &caddy, None, |t| deploy(t, &app(), r, None)).unwrap();
         }
         let to = with(&docker, &caddy, None, |t| {
             rollback(t, &app(), Some("r1111"))
@@ -677,8 +773,14 @@ internal_port = 9101
     fn a_failed_rollback_stops_what_it_started_and_keeps_serving() {
         let docker = FakeDocker::with_releases(&["r1111111", "r2222222"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r2222222")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r2222222", None)
+        })
+        .unwrap();
         assert!(
             with(&docker, &caddy, Some("r1111111"), |t| rollback(
                 t,
@@ -699,7 +801,10 @@ internal_port = 9101
     fn rollback_with_nothing_kept_says_so() {
         let docker = FakeDocker::with_releases(&["r1111111"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
         let err = with(&docker, &caddy, None, |t| rollback(t, &app(), None)).unwrap_err();
         assert!(format!("{err:#}").contains("no earlier release"), "{err:#}");
     }
@@ -708,10 +813,104 @@ internal_port = 9101
     fn status_names_the_live_and_kept_releases() {
         let docker = FakeDocker::with_releases(&["r1111111", "r2222222"]);
         let caddy = FakeCaddy::new();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r1111111")).unwrap();
-        with(&docker, &caddy, None, |t| deploy(t, &app(), "r2222222")).unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r2222222", None)
+        })
+        .unwrap();
         let report = with(&docker, &caddy, None, |t| status(t, &app())).unwrap();
         assert!(report.contains("web  live r2222222"), "{report}");
         assert!(report.contains("kept r1111111"), "{report}");
+    }
+
+    #[test]
+    fn containers_run_from_the_image_id_the_tag_pointed_at() {
+        let docker = FakeDocker::with_releases(&["r1111111"]);
+        let caddy = FakeCaddy::new();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
+        let web = fake_id("shop-web:r1111111");
+        assert!(docker.logged(&format!("image shop-staging-web-r1111111 {web}")));
+        let c = docker.containers.borrow()["shop-staging-web-r1111111"]
+            .0
+            .clone();
+        assert_eq!(c.image, web);
+        assert_eq!(c.version, "");
+    }
+
+    #[test]
+    fn a_version_is_kept_with_the_release_and_shown() {
+        let docker = FakeDocker::with_releases(&["r1111111", "r2222222"]);
+        let caddy = FakeCaddy::new();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", Some("api-v1.2.0"))
+        })
+        .unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r2222222", Some("api-v1.3.0"))
+        })
+        .unwrap();
+        let report = with(&docker, &caddy, None, |t| status(t, &app())).unwrap();
+        let digest = crate::docker::short_digest(&fake_id("shop-web:r2222222"));
+        assert!(
+            report.contains(&format!("web  live r2222222 api-v1.3.0 {digest}")),
+            "{report}"
+        );
+        assert!(report.contains("kept r1111111 api-v1.2.0"), "{report}");
+    }
+
+    #[test]
+    fn rollback_to_a_version() {
+        let docker = FakeDocker::with_releases(&["r1111111", "r2222222"]);
+        let caddy = FakeCaddy::new();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", Some("v1.2.0"))
+        })
+        .unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r2222222", Some("v1.3.0"))
+        })
+        .unwrap();
+        let to = with(&docker, &caddy, None, |t| {
+            rollback(t, &app(), Some("v1.2.0"))
+        })
+        .unwrap();
+        assert_eq!(to, "r1111111");
+        let err = with(&docker, &caddy, None, |t| rollback(t, &app(), Some("v1.2"))).unwrap_err();
+        assert!(format!("{err:#}").contains("not kept"), "{err:#}");
+    }
+
+    #[test]
+    fn rollback_to_an_image_digest() {
+        let docker = FakeDocker::with_releases(&["r1111111", "r2222222"]);
+        let caddy = FakeCaddy::new();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", None)
+        })
+        .unwrap();
+        with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r2222222", None)
+        })
+        .unwrap();
+        let api = fake_id("shop-api:r1111111");
+        let to = with(&docker, &caddy, None, |t| rollback(t, &app(), Some(&api))).unwrap();
+        assert_eq!(to, "r1111111");
+    }
+
+    #[test]
+    fn a_version_docker_cannot_label_is_refused_before_anything_starts() {
+        let docker = FakeDocker::with_releases(&["r1111111"]);
+        let caddy = FakeCaddy::new();
+        let err = with(&docker, &caddy, None, |t| {
+            deploy(t, &app(), "r1111111", Some("a,b=c"))
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("may only use"), "{err:#}");
+        assert!(docker.log.borrow().is_empty());
     }
 }

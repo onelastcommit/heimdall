@@ -42,13 +42,21 @@ enum Cmd {
         env: String,
         #[arg(long)]
         release: String,
+        #[arg(
+            long,
+            help = "A human version for this release, such as api-v1.3.0; rollback --to accepts it"
+        )]
+        version: Option<String>,
     },
     #[command(about = "Switch back to a kept release, without migrating")]
     Rollback {
         config: PathBuf,
         #[arg(long)]
         env: String,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "A kept release by commit prefix, version or image digest (sha256:…)"
+        )]
         to: Option<String>,
     },
     #[command(about = "Show the live release of each service and the releases kept")]
@@ -102,7 +110,13 @@ fn run(cli: Cli) -> Result<()> {
             config,
             env,
             release,
-        } => deploy::deploy(&tools, &config::load(&config, &env, &home)?, &release),
+            version,
+        } => deploy::deploy(
+            &tools,
+            &config::load(&config, &env, &home)?,
+            &release,
+            version.as_deref(),
+        ),
         Cmd::Rollback { config, env, to } => {
             let r = deploy::rollback(&tools, &config::load(&config, &env, &home)?, to.as_deref())?;
             println!("rolled back to {r}");

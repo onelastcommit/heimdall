@@ -204,6 +204,14 @@ pub fn run(
                                 .filter(|l| !l.trim().is_empty() && !text.contains("recovered"))
                                 .map(|l| format!("\n\n{}", l.trim_end()))
                                 .unwrap_or_default();
+                            let text = match docker
+                                .list_managed()
+                                .ok()
+                                .and_then(|l| l.into_iter().find(|c| text.contains(&c.name)))
+                            {
+                                Some(c) => format!("{text}\n{}", c.describe()),
+                                None => text,
+                            };
                             println!("alert: {text}");
                             if let Err(e) = alert.send(&format!("heimdall: {text}{tail}")) {
                                 eprintln!("could not send the alert: {e:#}");
