@@ -1,5 +1,6 @@
 use crate::config::{Deployment, Service};
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -29,10 +30,54 @@ pub struct ContainerInfo {
     pub created: String,
     pub port: Option<u16>,
     pub health: Option<String>,
+    pub image: String,
+    pub version: String,
+}
+
+impl ContainerInfo {
+    /// `r2222222 api-v1.3.0 sha256:0123456789ab`, leaving out what is not known.
+    pub fn describe(&self) -> String {
+        let mut out = self.release.clone();
+        if !self.version.is_empty() {
+            out.push(' ');
+            out.push_str(&self.version);
+        }
+        if !self.image.is_empty() {
+            out.push(' ');
+            out.push_str(&short_digest(&self.image));
+        }
+        out
+    }
+}
+
+pub fn short_digest(id: &str) -> String {
+    let hex = id.strip_prefix("sha256:").unwrap_or(id);
+    format!("sha256:{}", &hex[..hex.len().min(12)])
+}
+
+/// What a deploy starts: the release name (usually the commit), an optional
+/// human version, and the image ID each service's tag pointed at when the
+/// deploy began. Containers run from that ID, so a tag rebuilt mid-deploy
+/// cannot change what runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Release {
+    pub name: String,
+    pub version: Option<String>,
+    pub images: BTreeMap<String, String>,
+}
+
+impl Release {
+    pub fn named(name: &str) -> Self {
+        Release {
+            name: name.to_string(),
+            ..Release::default()
+        }
+    }
 }
 
 pub trait Docker {
-    fn image_exists(&self, image: &str) -> Result<bool>;
+    /// The content-addressed ID (`sha256:…`) of a local image, or None if it is missing.
+    fn image_id(&self, image: &str) -> Result<Option<String>>;
     fn run(&self, spec: &RunSpec) -> Result<()>;
     fn run_once(&self, spec: &RunSpec, command: &[String]) -> Result<i32>;
     fn host_port(&self, container: &str, port: u16) -> Result<u16>;
@@ -46,8 +91,10 @@ pub trait Docker {
     fn logs(&self, container: &str, lines: u32) -> Result<String>;
 }
 
-pub fn run_spec(d: &Deployment, s: &Service, release: &str, network: &str) -> RunSpec {
-    let labels = [
+pub fn run_spec(d: &Deployment, s: &Service, r: &Release, network: &str) -> RunSpec {
+    let release = r.name.as_str();
+    let image = r.images.get(&s.name);
+    let mut labels = vec![
         ("heimdall.app", d.app.clone()),
         ("heimdall.env", d.env.clone()),
         ("heimdall.key", d.key()),
@@ -56,9 +103,17 @@ pub fn run_spec(d: &Deployment, s: &Service, release: &str, network: &str) -> Ru
         ("heimdall.port", s.port.to_string()),
         ("heimdall.health", s.health.clone()),
     ];
+    if let Some(id) = image {
+        labels.push(("heimdall.image", id.clone()));
+    }
+    if let Some(v) = &r.version {
+        labels.push(("heimdall.version", v.clone()));
+    }
     RunSpec {
         name: d.container_name(&s.name, release),
-        image: format!("{}:{release}", s.image),
+        image: image
+            .cloned()
+            .unwrap_or_else(|| format!("{}:{release}", s.image)),
         labels: labels
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
@@ -169,6 +224,8 @@ pub fn parse_list(output: &str) -> Result<Vec<ContainerInfo>> {
             created: field("CreatedAt"),
             port: label("heimdall.port").parse().ok(),
             health: Some(label("heimdall.health")).filter(|h| h.starts_with('/')),
+            image: label("heimdall.image"),
+            version: label("heimdall.version"),
         });
     }
     Ok(out)
@@ -221,10 +278,12 @@ fn ps(filter: &str) -> Result<Vec<ContainerInfo>> {
 }
 
 impl Docker for CliDocker {
-    fn image_exists(&self, image: &str) -> Result<bool> {
-        Ok(docker(&strings(&["image", "inspect", image]))?
-            .status
-            .success())
+    fn image_id(&self, image: &str) -> Result<Option<String>> {
+        let out = docker(&strings(&[
+            "image", "inspect", "--format", "{{.Id}}", image,
+        ]))?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(Some(id).filter(|id| out.status.success() && id.starts_with("sha256:")))
     }
 
     fn run(&self, spec: &RunSpec) -> Result<()> {
@@ -313,7 +372,42 @@ tmpfs = ["/tmp"]
 
     fn spec() -> RunSpec {
         let d = parse(APP, "staging", Path::new("/h")).unwrap();
-        run_spec(&d, d.service("web").unwrap(), "0123456789", "imac-tunnel")
+        let mut r = Release::named("0123456789");
+        r.version = Some("web-v1.3.0".into());
+        r.images.insert("web".into(), "sha256:abcdef".into());
+        run_spec(&d, d.service("web").unwrap(), &r, "imac-tunnel")
+    }
+
+    #[test]
+    fn runs_the_pinned_image_id_and_labels_it() {
+        let args = run_args(&spec()).join(" ");
+        assert!(args.ends_with(" sha256:abcdef"), "{args}");
+        assert!(
+            args.contains("--label heimdall.image=sha256:abcdef"),
+            "{args}"
+        );
+        assert!(
+            args.contains("--label heimdall.version=web-v1.3.0"),
+            "{args}"
+        );
+    }
+
+    #[test]
+    fn without_a_pinned_image_it_runs_the_tag() {
+        let d = parse(APP, "staging", Path::new("/h")).unwrap();
+        let spec = run_spec(
+            &d,
+            d.service("web").unwrap(),
+            &Release::named("0123456789"),
+            "n",
+        );
+        assert_eq!(spec.image, "shop-web:0123456789");
+        assert!(
+            !spec
+                .labels
+                .iter()
+                .any(|(k, _)| k == "heimdall.image" || k == "heimdall.version")
+        );
     }
 
     #[test]
@@ -342,7 +436,6 @@ tmpfs = ["/tmp"]
         ] {
             assert!(args.contains(part), "missing {part:?} in {args}");
         }
-        assert!(args.ends_with("shop-web:0123456789"), "{args}");
     }
 
     #[test]
@@ -355,15 +448,12 @@ tmpfs = ["/tmp"]
         assert!(!args.contains("--restart"));
         assert!(!args.contains("-p "));
         assert!(!args.contains("heimdall.key"));
-        assert!(
-            args.ends_with("shop-web:0123456789 node migrate.js"),
-            "{args}"
-        );
+        assert!(args.ends_with("sha256:abcdef node migrate.js"), "{args}");
     }
 
     #[test]
     fn parses_docker_ps_json_lines() {
-        let out = r#"{"Names":"shop-staging-web-01234567","State":"running","CreatedAt":"2026-12-02 10:00:00 +0000 UTC","Labels":"heimdall.app=shop,heimdall.key=shop-staging,heimdall.service=web,heimdall.release=0123456789,heimdall.port=3000,heimdall.health=/api/ok"}
+        let out = r#"{"Names":"shop-staging-web-01234567","State":"running","CreatedAt":"2026-12-02 10:00:00 +0000 UTC","Labels":"heimdall.app=shop,heimdall.key=shop-staging,heimdall.service=web,heimdall.release=0123456789,heimdall.port=3000,heimdall.health=/api/ok,heimdall.image=sha256:0123456789abcdef,heimdall.version=web-v1.3.0"}
 {"Names":"shop-staging-web-aaaaaaaa","State":"exited","CreatedAt":"2026-12-01 10:00:00 +0000 UTC","Labels":"heimdall.service=web,heimdall.release=aaaaaaaa11"}
 "#;
         let list = parse_list(out).unwrap();
@@ -378,6 +468,11 @@ tmpfs = ["/tmp"]
         assert_eq!(list[0].health.as_deref(), Some("/api/ok"));
         assert_eq!(list[1].port, None);
         assert_eq!(list[1].health, None);
+        assert_eq!(
+            list[0].describe(),
+            "0123456789 web-v1.3.0 sha256:0123456789ab"
+        );
+        assert_eq!(list[1].describe(), "aaaaaaaa11");
     }
 
     #[test]

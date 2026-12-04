@@ -63,7 +63,7 @@ expect v1
 ) &
 load=$!
 
-"$bin" deploy "$config" --env ci --release v2
+"$bin" deploy "$config" --env ci --release v2 --version fixture-v2.0.0
 expect v2
 
 if "$bin" deploy "$config" --env ci --release v3; then
@@ -72,15 +72,22 @@ if "$bin" deploy "$config" --env ci --release v3; then
 fi
 expect v2
 
-"$bin" rollback "$config" --env ci
+# Point the v1 tag at v2's image: a rollback must still bring back v1's bytes.
+v1_id=$(docker inspect --format '{{index .Config.Labels "heimdall.image"}}' fixture-ci-web-v1)
+docker tag heimdall-fixture:v2 heimdall-fixture:v1
+"$bin" rollback "$config" --env ci --to "$v1_id"
 expect v1
+echo "a rollback by digest restored the pinned image although its tag moved"
 
 "$bin" deploy "$config" --env ci --release v1
 expect v1
 
 kill "$load"
 load=
-"$bin" status "$config" --env ci
+report=$("$bin" status "$config" --env ci)
+echo "$report"
+grep -q "live v1 sha256:" <<<"$report" || { echo "status shows no digest"; exit 1; }
+grep -q "kept v2 fixture-v2.0.0" <<<"$report" || { echo "status lost the version"; exit 1; }
 
 watchlog="$HEIMDALL_STATE/watch.log"
 "$bin" watch --interval 1 >"$watchlog" 2>&1 &
