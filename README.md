@@ -55,6 +55,27 @@ loginctl enable-linger "$USER"
 Containers deployed before 0.2.0 carry no health labels, so the watcher only checks that they
 are running until their next deploy.
 
+## Secrets
+
+Env files can live in [Bitwarden Secrets Manager](https://bitwarden.com/products/secrets-manager/)
+instead of on disk. Name each secret after the file it belongs to, as its path under `~/.config`
+plus the variable: `shop/production.env/DATABASE_URL`. `deploy/secrets/heimdall-secrets` reads
+them all with `bws`, writes each file to `$XDG_RUNTIME_DIR/heimdall-secrets` (RAM, so gone on
+reboot) and points `~/.config/<path>` at it, so `env_file` paths keep working. It runs at boot
+and every five minutes; a change in Bitwarden reaches the next deploy, not running containers.
+
+```sh
+cp deploy/secrets/heimdall-secrets ~/.local/bin/
+cp deploy/systemd/heimdall-secrets.* ~/.config/systemd/user/
+# ~/.config/bitwarden/bws.env (mode 600): BWS_ACCESS_TOKEN=..., and BWS_SERVER_URL for the EU cloud
+systemctl --user daemon-reload
+systemctl --user enable --now heimdall-secrets.service heimdall-secrets.timer
+```
+
+It refuses to replace a real file, so move the old one away first. If Bitwarden cannot be reached
+at boot, running containers keep their environment but deploys fail until it can. Set
+`HEIMDALL_SECRETS_IGNORE` to comma-separated key prefixes the iMac should skip.
+
 ## Config
 
 Each app keeps `deploy/heimdall.toml` next to its code:

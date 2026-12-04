@@ -1,7 +1,7 @@
 [Unit]
 Description=Heimdall watcher: restart unhealthy containers and alert
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target heimdall-secrets.service
+After=network-online.target heimdall-secrets.service
 
 [Service]
 Environment=HEIMDALL_STATE=%h/.local/state/heimdall
