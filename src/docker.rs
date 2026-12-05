@@ -93,6 +93,7 @@ pub trait Docker {
 
 pub fn run_spec(d: &Deployment, s: &Service, r: &Release, network: &str) -> RunSpec {
     let release = r.name.as_str();
+    let release_name = r.version.as_deref().unwrap_or(release);
     let image = r.images.get(&s.name);
     let mut labels = vec![
         ("heimdall.app", d.app.clone()),
@@ -126,7 +127,7 @@ pub fn run_spec(d: &Deployment, s: &Service, r: &Release, network: &str) -> RunS
             .chain(
                 s.release_env
                     .iter()
-                    .map(|k| (k.clone(), release.to_string())),
+                    .map(|k| (k.clone(), release_name.to_string())),
             )
             .collect(),
         network: network.to_string(),
@@ -403,6 +404,10 @@ tmpfs = ["/tmp"]
         );
         assert_eq!(spec.image, "shop-web:0123456789");
         assert!(
+            spec.env
+                .contains(&("SENTRY_RELEASE".to_string(), "0123456789".to_string()))
+        );
+        assert!(
             !spec
                 .labels
                 .iter()
@@ -421,7 +426,7 @@ tmpfs = ["/tmp"]
             "--network imac-tunnel",
             "-p 127.0.0.1::3000",
             "--env-file /etc/shop.env",
-            "-e SENTRY_RELEASE=0123456789",
+            "-e SENTRY_RELEASE=web-v1.3.0",
             "-e TRUST_PROXY=true",
             "--label heimdall.key=shop-staging",
             "--label heimdall.service=web",
