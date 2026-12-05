@@ -135,7 +135,7 @@ command = ["node", "dist/migrate"]
 | `hosts` | Public hostnames Caddy routes to this service. |
 | `internal_port` | Makes the service internal: other containers reach it at `http://heimdall-caddy:<port>`. Unique across every app. |
 | `after` | Services that must be healthy before this one starts. |
-| `release_env` | A variable that receives the release, for error tracking. |
+| `release_env` | A variable that receives the release for error tracking: the `--version` when one is given, otherwise the commit. |
 | `env` | Fixed variables, such as `{ TRUST_PROXY = "true" }`. Secrets belong in `env_file`. |
 | `env_file`, `volumes`, `memory`, `pids`, `read_only`, `tmpfs` | Passed to `docker run`. |
 
