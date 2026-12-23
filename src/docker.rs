@@ -348,7 +348,7 @@ impl Docker for CliDocker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::parse;
+    use crate::config::{Format, parse};
     use std::path::Path;
 
     const APP: &str = r#"
@@ -372,7 +372,7 @@ tmpfs = ["/tmp"]
 "#;
 
     fn spec() -> RunSpec {
-        let d = parse(APP, "staging", Path::new("/h")).unwrap();
+        let d = parse(APP, Format::Toml, "staging", Path::new("/h")).unwrap();
         let mut r = Release::named("0123456789");
         r.version = Some("web-v1.3.0".into());
         r.images.insert("web".into(), "sha256:abcdef".into());
@@ -395,7 +395,7 @@ tmpfs = ["/tmp"]
 
     #[test]
     fn without_a_pinned_image_it_runs_the_tag() {
-        let d = parse(APP, "staging", Path::new("/h")).unwrap();
+        let d = parse(APP, Format::Toml, "staging", Path::new("/h")).unwrap();
         let spec = run_spec(
             &d,
             d.service("web").unwrap(),

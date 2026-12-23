@@ -119,7 +119,7 @@ pub fn live(servers: &Value, d: &Deployment, service: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::parse;
+    use crate::config::{Format, parse};
     use serde_json::json;
     use std::path::Path;
 
@@ -143,7 +143,7 @@ internal_port = 9101
 "#;
 
     fn app() -> Deployment {
-        parse(APP, "production", Path::new("/")).unwrap()
+        parse(APP, Format::Toml, "production", Path::new("/")).unwrap()
     }
 
     fn empty() -> Value {

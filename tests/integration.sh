@@ -8,7 +8,7 @@ export HEIMDALL_STATE HEIMDALL_NETWORK=heimdall-ci
 HEIMDALL_UID=$(id -u)
 HEIMDALL_GID=$(id -g)
 export HEIMDALL_UID HEIMDALL_GID
-config="$root/tests/fixture/heimdall.toml"
+config="$root/tests/fixture/heimdall.yml"
 compose=(docker compose -f "$root/deploy/caddy/compose.yml")
 url=http://127.0.0.1:8099/
 failures="$HEIMDALL_STATE/failures"

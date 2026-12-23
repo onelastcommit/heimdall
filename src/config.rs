@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 struct FileConfig {
     app: String,
     env: BTreeMap<String, EnvConfig>,
-    service: Vec<ServiceConfig>,
+    #[serde(alias = "service")]
+    services: Vec<ServiceConfig>,
     migrate: Option<Migrate>,
 }
 
@@ -118,14 +119,34 @@ impl Deployment {
     }
 }
 
-pub fn load(path: &Path, env: &str, home: &Path) -> Result<Deployment> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    parse(&text, env, home).with_context(|| format!("in {}", path.display()))
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Format {
+    Yaml,
+    Toml,
 }
 
-pub fn parse(text: &str, env: &str, home: &Path) -> Result<Deployment> {
-    let file: FileConfig = toml::from_str(text)?;
+impl Format {
+    fn of(path: &Path) -> Result<Format> {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("yml" | "yaml") => Ok(Format::Yaml),
+            Some("toml") => Ok(Format::Toml),
+            _ => bail!("{} must end in .yml, .yaml or .toml", path.display()),
+        }
+    }
+}
+
+pub fn load(path: &Path, env: &str, home: &Path) -> Result<Deployment> {
+    let format = Format::of(path)?;
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    parse(&text, format, env, home).with_context(|| format!("in {}", path.display()))
+}
+
+pub fn parse(text: &str, format: Format, env: &str, home: &Path) -> Result<Deployment> {
+    let file: FileConfig = match format {
+        Format::Yaml => serde_saphyr::from_str(text)?,
+        Format::Toml => toml::from_str(text)?,
+    };
     let Some(env_config) = file.env.get(env) else {
         bail!(
             "no environment \"{env}\"; the file has {:?}",
@@ -133,7 +154,7 @@ pub fn parse(text: &str, env: &str, home: &Path) -> Result<Deployment> {
         );
     };
     for name in env_config.services.keys() {
-        if !file.service.iter().any(|s| &s.name == name) {
+        if !file.services.iter().any(|s| &s.name == name) {
             bail!("env.{env}.services.{name} names a service that does not exist");
         }
     }
@@ -142,7 +163,7 @@ pub fn parse(text: &str, env: &str, home: &Path) -> Result<Deployment> {
         None => PathBuf::from(p),
     };
     let mut services = Vec::new();
-    for s in file.service {
+    for s in file.services {
         let o = env_config
             .services
             .get(&s.name)
@@ -231,6 +252,50 @@ mod tests {
     use std::path::Path;
 
     const APP: &str = r#"
+app: shop
+
+env:
+  production:
+    env_file: ~/.config/shop/production.env
+    services:
+      web:
+        hosts: [shop.example]
+        volumes: ["shop_data:/data"]
+  staging:
+    env_file: ~/.config/shop/staging.env
+    services:
+      web:
+        hosts: [staging.shop.example]
+      api:
+        env_file: /etc/shop/api.env
+
+services:
+  - name: web
+    image: shop-web
+    port: 3000
+    health: /
+    after: [api]
+    release_env: SENTRY_RELEASE
+    read_only: true
+    tmpfs: [/tmp]
+    env:
+      TRUST_PROXY: "true"
+      LOG_LEVEL: info
+  - name: api
+    image: shop-api
+    port: 3001
+    health: /health/live
+    internal_port: 9101
+    health_timeout_secs: 90
+    memory: 512m
+    pids: 256
+
+migrate:
+  service: api
+  command: [node, dist/migrate]
+"#;
+
+    const APP_TOML: &str = r#"
 app = "shop"
 
 [env.production]
@@ -281,7 +346,7 @@ command = ["node", "dist/migrate"]
 
     #[test]
     fn resolves_an_environment_in_dependency_order() {
-        let d = parse(APP, "production", home()).unwrap();
+        let d = parse(APP, Format::Yaml, "production", home()).unwrap();
         assert_eq!(d.key(), "shop-production");
         let names: Vec<_> = d.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["api", "web"]);
@@ -307,7 +372,7 @@ command = ["node", "dist/migrate"]
 
     #[test]
     fn per_service_overrides_win_over_the_environment() {
-        let d = parse(APP, "staging", home()).unwrap();
+        let d = parse(APP, Format::Yaml, "staging", home()).unwrap();
         assert_eq!(
             d.service("api").unwrap().env_file.as_deref(),
             Some(Path::new("/etc/shop/api.env"))
@@ -318,7 +383,7 @@ command = ["node", "dist/migrate"]
 
     #[test]
     fn names_containers_and_routes() {
-        let d = parse(APP, "production", home()).unwrap();
+        let d = parse(APP, Format::Yaml, "production", home()).unwrap();
         assert_eq!(
             d.container_name("web", "0123456789abcdef"),
             "shop-production-web-01234567"
@@ -329,42 +394,88 @@ command = ["node", "dist/migrate"]
 
     #[test]
     fn rejects_an_unknown_environment() {
-        let err = parse(APP, "qa", home()).unwrap_err().to_string();
+        let err = parse(APP, Format::Yaml, "qa", home())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("no environment \"qa\""), "{err}");
     }
 
     #[test]
     fn rejects_a_service_nothing_can_reach() {
-        let text = APP.replace("internal_port = 9101\n", "");
-        let err = format!("{:#}", parse(&text, "production", home()).unwrap_err());
+        let text = APP.replace("    internal_port: 9101\n", "");
+        let err = format!(
+            "{:#}",
+            parse(&text, Format::Yaml, "production", home()).unwrap_err()
+        );
         assert!(err.contains("\"api\""), "{err}");
     }
 
     #[test]
     fn rejects_a_cycle_in_after() {
         let text = APP.replace(
-            "internal_port = 9101\n",
-            "internal_port = 9101\nafter = [\"web\"]\n",
+            "    internal_port: 9101\n",
+            "    internal_port: 9101\n    after: [web]\n",
         );
-        let err = format!("{:#}", parse(&text, "production", home()).unwrap_err());
+        let err = format!(
+            "{:#}",
+            parse(&text, Format::Yaml, "production", home()).unwrap_err()
+        );
         assert!(err.contains("cycle"), "{err}");
     }
 
     #[test]
     fn rejects_an_unknown_key() {
-        let text = APP.replace("port = 3000", "port = 3000\nprot = 1");
-        assert!(parse(&text, "production", home()).is_err());
+        let text = APP.replace("port: 3000", "port: 3000\n    prot: 1");
+        assert!(parse(&text, Format::Yaml, "production", home()).is_err());
     }
 
     #[test]
     fn rejects_migrate_for_an_unknown_service() {
-        let text = APP.replace("service = \"api\"\ncommand", "service = \"db\"\ncommand");
-        assert!(parse(&text, "production", home()).is_err());
+        let text = APP.replace("service: api", "service: db");
+        assert!(parse(&text, Format::Yaml, "production", home()).is_err());
     }
 
     #[test]
     fn rejects_an_override_for_an_unknown_service() {
-        let text = APP.replace("[env.staging.services.api]", "[env.staging.services.db]");
-        assert!(parse(&text, "staging", home()).is_err());
+        let text = APP.replace("      api:", "      db:");
+        assert!(parse(&text, Format::Yaml, "staging", home()).is_err());
+    }
+
+    #[test]
+    fn yaml_and_toml_describe_the_same_deployment() {
+        for env in ["production", "staging"] {
+            assert_eq!(
+                parse(APP, Format::Yaml, env, home()).unwrap(),
+                parse(APP_TOML, Format::Toml, env, home()).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_duplicate_yaml_key() {
+        let text = APP.replace("LOG_LEVEL: info", "LOG_LEVEL: info\n      LOG_LEVEL: debug");
+        let err = format!(
+            "{:#}",
+            parse(&text, Format::Yaml, "production", home()).unwrap_err()
+        );
+        assert!(err.contains("duplicate"), "{err}");
+    }
+
+    #[test]
+    fn picks_the_format_from_the_extension() {
+        assert_eq!(
+            Format::of(Path::new("a/heimdall.yml")).unwrap(),
+            Format::Yaml
+        );
+        assert_eq!(
+            Format::of(Path::new("heimdall.yaml")).unwrap(),
+            Format::Yaml
+        );
+        assert_eq!(
+            Format::of(Path::new("heimdall.toml")).unwrap(),
+            Format::Toml
+        );
+        assert!(Format::of(Path::new("heimdall.json")).is_err());
+        assert!(Format::of(Path::new("heimdall")).is_err());
     }
 }
