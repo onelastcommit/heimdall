@@ -7,7 +7,7 @@ check, points a shared Caddy at it, and only then stops the old one. Visitors ne
 release that never becomes healthy is removed and the old one carries on serving. The last three
 releases stay on disk, so a rollback takes seconds.
 
-It is one binary with no database: Docker labels and Caddy's own config are the state.
+It is one binary with no database: Docker labels, Caddy's own config and its upstream files are the state.
 
 ## Commands
 
@@ -24,7 +24,7 @@ Build the images first; Heimdall never builds. A deploy:
 2. waits for any other deploy of the same app and environment to finish;
 3. runs the migration, if there is one, in a throwaway container, and stops if it fails;
 4. starts each service, in `after` order, and waits for its health path to answer 2xx;
-5. points Caddy at the new containers in one change, letting requests in flight finish;
+5. points Caddy at the new containers, letting requests in flight finish;
 6. stops the old release ten seconds later and removes anything older than the last three.
 
 Containers and the migration run from that image ID, not the tag, so rebuilding a tag never
@@ -32,6 +32,10 @@ changes what a release runs, and a rollback restarts exactly the bytes that ran 
 container carries the commit, the optional `--version` and the image ID as labels; `status`
 shows all three (`web  live 6587e3a0 web-v1.3.0 sha256:0123456789ab`), watcher alerts name
 them, and `rollback --to` accepts any of them.
+
+Caddy can drop a new connection while it reloads its config, so a switch does not reload it. Each
+route reads its container's address from a file in `$HEIMDALL_STATE/caddy/upstreams`, and a switch
+replaces that file. Only a change to the routes themselves, such as a new service or host, reloads.
 
 If anything fails before step 5, what the deploy started is removed and the live release is
 untouched. A rollback runs steps 4 to 6 against a kept release, and never migrates.

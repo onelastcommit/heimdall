@@ -38,6 +38,8 @@ expect() {
   echo "serving $1"
 }
 
+caddy_config() { curl -sf --unix-socket "$HEIMDALL_STATE/caddy/admin.sock" http://localhost/config/; }
+
 docker network create heimdall-ci >/dev/null
 mkdir -p "$HEIMDALL_STATE/caddy" "$HEIMDALL_STATE/caddy-state"
 "${compose[@]}" up -d --quiet-pull
@@ -53,6 +55,7 @@ build v3 missing-health
 
 "$bin" deploy "$config" --env ci --release v1
 expect v1
+routed=$(caddy_config)
 
 : >"$failures"
 (
@@ -84,6 +87,9 @@ expect v1
 
 kill "$load"
 load=
+# Caddy can drop a new connection while it reloads, so a switch must not touch its config.
+[ -n "$routed" ] && [ "$(caddy_config)" = "$routed" ] || { echo "a switch changed Caddy's config"; exit 1; }
+echo "no switch reloaded Caddy"
 report=$("$bin" status "$config" --env ci)
 echo "$report"
 grep -q "live v1 sha256:" <<<"$report" || { echo "status shows no digest"; exit 1; }
