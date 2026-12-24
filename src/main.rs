@@ -91,7 +91,7 @@ fn run(cli: Cli) -> Result<()> {
         .unwrap_or_else(|| home.join(".local/state/heimdall"));
     let docker = docker::CliDocker;
     let caddy = caddy::SocketCaddy {
-        socket: state_dir.join("caddy/admin.sock"),
+        dir: state_dir.join("caddy"),
     };
     let probe = probe::TcpProbe;
     let sleep = |d: Duration| std::thread::sleep(d);
