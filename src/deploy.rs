@@ -274,7 +274,7 @@ fn prune(t: &Tools, d: &Deployment) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Migrate, parse};
+    use crate::config::{Format, Migrate, parse};
     use crate::docker::{ContainerInfo, RunSpec};
     use crate::routes;
     use anyhow::{Context, bail};
@@ -482,7 +482,7 @@ internal_port = 9101
 "#;
 
     fn app() -> Deployment {
-        parse(APP, "staging", Path::new("/")).unwrap()
+        parse(APP, Format::Toml, "staging", Path::new("/")).unwrap()
     }
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);

@@ -12,9 +12,9 @@ It is one binary with no database: Docker labels and Caddy's own config are the 
 ## Commands
 
 ```sh
-heimdall deploy deploy/heimdall.toml --env staging --release "$GITHUB_SHA" [--version api-v1.3.0]
-heimdall rollback deploy/heimdall.toml --env staging [--to <commit | version | sha256:digest>]
-heimdall status deploy/heimdall.toml --env staging
+heimdall deploy deploy/heimdall.yml --env staging --release "$GITHUB_SHA" [--version api-v1.3.0]
+heimdall rollback deploy/heimdall.yml --env staging [--to <commit | version | sha256:digest>]
+heimdall status deploy/heimdall.yml --env staging
 heimdall watch
 ```
 
@@ -84,48 +84,49 @@ at boot, running containers keep their environment but deploys fail until it can
 
 ## Config
 
-Each app keeps `deploy/heimdall.toml` next to its code:
+Each app keeps `deploy/heimdall.yml` next to its code:
 
-```toml
-app = "shop"
+```yaml
+app: shop
 
-[env.production]
-env_file = "~/.config/shop/production.env"
+env:
+  production:
+    env_file: ~/.config/shop/production.env
+    services:
+      web:
+        hosts: [shop.example]
+        volumes: ["shop_data:/data"]
+  staging:
+    env_file: ~/.config/shop/staging.env
+    services:
+      web:
+        hosts: [staging.shop.example]
 
-[env.production.services.web]
-hosts = ["shop.example"]
-volumes = ["shop_data:/data"]
+services:
+  - name: web
+    image: shop-web
+    port: 3000
+    health: /
+    after: [api]
+    release_env: SENTRY_RELEASE
+    env:
+      TRUST_PROXY: "true"
+    read_only: true
+    tmpfs: [/tmp]
+    memory: 1g
+    pids: 256
+  - name: api
+    image: shop-api
+    port: 3001
+    health: /health/live
+    internal_port: 9101
 
-[env.staging]
-env_file = "~/.config/shop/staging.env"
-
-[env.staging.services.web]
-hosts = ["staging.shop.example"]
-
-[[service]]
-name = "web"
-image = "shop-web"
-port = 3000
-health = "/"
-after = ["api"]
-release_env = "SENTRY_RELEASE"
-env = { TRUST_PROXY = "true" }
-read_only = true
-tmpfs = ["/tmp"]
-memory = "1g"
-pids = 256
-
-[[service]]
-name = "api"
-image = "shop-api"
-port = 3001
-health = "/health/live"
-internal_port = 9101
-
-[migrate]
-service = "api"
-command = ["node", "dist/migrate"]
+migrate:
+  service: api
+  command: [node, dist/migrate]
 ```
+
+Heimdall also still reads `heimdall.toml`, with the same keys and `[[service]]` for each service.
 
 | Key | Meaning |
 | --- | --- |
@@ -136,10 +137,10 @@ command = ["node", "dist/migrate"]
 | `internal_port` | Makes the service internal: other containers reach it at `http://heimdall-caddy:<port>`. Unique across every app. |
 | `after` | Services that must be healthy before this one starts. |
 | `release_env` | A variable that receives the release for error tracking: the `--version` when one is given, otherwise the commit. |
-| `env` | Fixed variables, such as `{ TRUST_PROXY = "true" }`. Secrets belong in `env_file`. |
+| `env` | Fixed variables, such as `TRUST_PROXY: "true"`. Secrets belong in `env_file`. |
 | `env_file`, `volumes`, `memory`, `pids`, `read_only`, `tmpfs` | Passed to `docker run`. |
 
-Every service needs `hosts` or an `internal_port`. Anything under `[env.<env>.services.<name>]`
+Every service needs `hosts` or an `internal_port`. Anything under `env.<env>.services.<name>`
 overrides `hosts`, `volumes`, `env_file` and `internal_port` for that environment.
 
 Every container runs with `--restart unless-stopped`, `--cap-drop ALL` and
