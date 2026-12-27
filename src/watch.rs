@@ -3,7 +3,7 @@ use crate::docker::Docker;
 use crate::probe::Probe;
 use crate::routes;
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -51,7 +51,12 @@ impl Watcher {
         self.trackers
             .retain(|name, _| targets.iter().any(|t| &t.container == name));
         let mut actions = Vec::new();
+        let mut seen = BTreeSet::new();
         for t in targets {
+            // A service with hosts and an internal_port has two routes to one container.
+            if !seen.insert(&t.container) {
+                continue;
+            }
             let tracker = self.trackers.entry(t.container.clone()).or_default();
             if !t.exists {
                 if !tracker.given_up {
@@ -107,6 +112,21 @@ pub trait Alert {
     fn send(&self, text: &str) -> Result<()>;
 }
 
+/// Telegram refuses a message longer than this many UTF-16 code units.
+const TELEGRAM_LIMIT: usize = 4096;
+
+/// The start of `text` that fits in `limit` UTF-16 code units.
+fn clip(text: &str, limit: usize) -> &str {
+    let mut units = 0;
+    for (i, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > limit {
+            return &text[..i];
+        }
+    }
+    text
+}
+
 pub struct Telegram {
     pub token: String,
     pub chat_id: String,
@@ -122,7 +142,7 @@ impl Alert for Telegram {
             .args(["--config", "-", "--data-urlencode"])
             .arg(format!("chat_id={}", self.chat_id))
             .args(["--data-urlencode"])
-            .arg(format!("text={text}"))
+            .arg(format!("text={}", clip(text, TELEGRAM_LIMIT)))
             .args(["-o", "/dev/null"])
             .stdin(Stdio::piped())
             .spawn()
@@ -356,6 +376,31 @@ mod tests {
         for i in 1..10u64 {
             assert!(w.tick(i * 15, std::slice::from_ref(&missing)).is_empty());
         }
+    }
+
+    #[test]
+    fn two_routes_to_one_container_count_each_failure_once() {
+        let mut w = watcher();
+        let both = [
+            target(false),
+            Target {
+                route: "shop-staging-web-internal".into(),
+                ..target(false)
+            },
+        ];
+        assert!(w.tick(0, &both).is_empty());
+        assert!(w.tick(15, &both).is_empty());
+        assert_eq!(w.tick(30, &both), [restart()]);
+        assert!(w.tick(45, &both).is_empty());
+    }
+
+    #[test]
+    fn clips_a_message_to_what_telegram_accepts() {
+        assert_eq!(clip("short", 4096), "short");
+        assert_eq!(clip(&"a".repeat(5000), 4096).len(), 4096);
+        // An emoji is two UTF-16 code units and must not be cut in half.
+        assert_eq!(clip("ab😀cd", 3), "ab");
+        assert_eq!(clip("ab😀cd", 4), "ab😀");
     }
 
     #[test]
